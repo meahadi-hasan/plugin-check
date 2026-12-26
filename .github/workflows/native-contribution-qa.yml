@@ -1,0 +1,226 @@
+# AI-assisted, fork-only QA. No publishing or changes to upstream.
+name: Native contribution QA (fork only)
+on:
+  push:
+    branches: [qa/native-ci-20261226]
+    paths:
+      - '.github/workflows/native-contribution-qa.yml'
+      - 'issue451-candidate.patch'
+      - 'issue607-candidate.patch'
+      - 'eligibility-browser.cjs'
+      - 'cli-451.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-contribution-qa
+  cancel-in-progress: false
+
+env:
+  BASE_SHA: 858834a216cf7a26d0775b949f4843f72a88f816
+
+jobs:
+  phpunit:
+    name: PHPUnit ${{ matrix.variant }} PHP ${{ matrix.php }} WP ${{ matrix.wp }}
+    if: github.repository == 'meahadi-hasan/plugin-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: candidate451
+            php: '8.3'
+            wp: latest
+          - variant: candidate451
+            php: '7.4'
+            wp: '6.3'
+          - variant: baseline
+            php: '8.3'
+            wp: latest
+    env:
+      WP_ENV_PHP_VERSION: ${{ matrix.php }}
+      WP_ENV_CORE: ${{ format('https://wordpress.org/wordpress-{0}.zip', matrix.wp) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare exact tested source
+        run: |
+          set -eux
+          cp issue451-candidate.patch "$RUNNER_TEMP/"
+          sha256sum "$RUNNER_TEMP/issue451-candidate.patch"
+          git checkout --detach "$BASE_SHA"
+          git rev-parse HEAD
+          if [ "${{ matrix.variant }}" = candidate451 ]; then
+            git apply --check "$RUNNER_TEMP/issue451-candidate.patch"
+            git apply "$RUNNER_TEMP/issue451-candidate.patch"
+            git diff --stat
+          fi
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: npm ci
+      - run: npm run wp-env:start:tests
+      - name: Focused runtime-notice regression
+        if: matrix.variant == 'candidate451'
+        run: npm run test-php -- --filter test_runtime_notice_
+      - name: Full single-site PHPUnit
+        if: success() || failure()
+        run: npm run test-php
+      - name: Full multisite PHPUnit
+        if: success() || failure()
+        run: npm run test-php-multisite
+      - name: Stop isolated environment
+        if: always()
+        run: npm run wp-env:stop:tests
+
+  standards:
+    name: 451 code standards
+    if: github.repository == 'meahadi-hasan/plugin-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          cp issue451-candidate.patch "$RUNNER_TEMP/"
+          git checkout --detach "$BASE_SHA"
+          git apply --check "$RUNNER_TEMP/issue451-candidate.patch"
+          git apply "$RUNNER_TEMP/issue451-candidate.patch"
+          git diff --stat
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: npm ci
+      - name: PHP syntax
+        run: git diff --name-only -- '*.php' | xargs -r -I '{}' php -l '{}'
+      - name: WPCS
+        if: success() || failure()
+        run: composer lint
+      - name: PHPStan
+        if: success() || failure()
+        run: composer phpstan
+      - name: PHPMD
+        if: success() || failure()
+        run: composer phpmd
+      - name: JavaScript lint
+        if: success() || failure()
+        run: npm run lint-js
+
+  admin-browser:
+    name: Native browser ${{ matrix.variant }}
+    needs: phpunit
+    if: always() && !cancelled() && github.repository == 'meahadi-hasan/plugin-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [candidate451, baseline607, candidate607]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare isolated source and identical E2E harness
+        run: |
+          set -eux
+          cp issue451-candidate.patch issue607-candidate.patch eligibility-browser.cjs cli-451.sh "$RUNNER_TEMP/"
+          sha256sum "$RUNNER_TEMP/"issue*-candidate.patch
+          git checkout --detach "$BASE_SHA"
+          git rev-parse HEAD
+          if [ "${{ matrix.variant }}" = candidate451 ]; then
+            git apply --check "$RUNNER_TEMP/issue451-candidate.patch"
+            git apply "$RUNNER_TEMP/issue451-candidate.patch"
+          fi
+          git apply --check "$RUNNER_TEMP/issue607-candidate.patch"
+          git apply "$RUNNER_TEMP/issue607-candidate.patch"
+          git status --short
+          if [ "${{ matrix.variant }}" = candidate451 ]; then
+            cp "$RUNNER_TEMP/eligibility-browser.cjs" tests/e2e/
+          else
+            # #607 candidate is test-only; verify no tracked production modification.
+            git diff --exit-code HEAD -- assets includes templates drop-ins runtime-content plugin.php cli.php
+          fi
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: |
+          composer install --prefer-dist --no-interaction --no-progress
+          npm ci
+          npm ci --prefix tests/e2e
+          npm exec --prefix tests/e2e -- playwright install --with-deps chromium
+      - name: Start and verify native environment
+        run: |
+          npm run wp-env -- start --config=.wp-env.e2e.json
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin activate plugin-check pcp-e2e-fixture pcp-addon
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin deactivate inactive-fixture
+          for slug in plugin-check pcp-e2e-fixture pcp-addon; do
+            npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin is-active "$slug"
+          done
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin list
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp core version
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp db query 'SELECT VERSION() AS database_version'
+      - name: Runtime notice and keyboard checks
+        if: matrix.variant == 'candidate451'
+        env:
+          PCP_WP_URL: http://127.0.0.1:9430
+          PCP_WP_USER: admin
+          PCP_WP_PASSWORD: password
+          PCP_QA_LOG: ${{ github.workspace }}/eligibility-results.json
+        run: node tests/e2e/eligibility-browser.cjs
+      - name: Native CLI structured output checks
+        if: matrix.variant == 'candidate451' && (success() || failure())
+        run: |
+          mkdir -p tests/e2e/qa-output
+          cp "$RUNNER_TEMP/cli-451.sh" tests/e2e/qa-output/
+          npm run wp-env -- --config=.wp-env.e2e.json run cli bash /var/www/html/wp-content/plugins/plugin-check/tests/e2e/qa-output/cli-451.sh
+      - name: Full ten-case E2E
+        if: matrix.variant != 'candidate451'
+        env:
+          PCP_WP_URL: http://127.0.0.1:9430
+          PCP_WP_USER: admin
+          PCP_WP_PASSWORD: password
+          PCP_E2E_LOG: ${{ github.workspace }}/e2e-results.json
+        run: npm test --prefix tests/e2e
+      - name: Save sanitized test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-qa-${{ matrix.variant }}
+          path: |
+            eligibility-results.json
+            e2e-results.json
+            tests/e2e/qa-output/*.json
+            tests/e2e/qa-output/*.txt
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop disposable environment
+        if: always()
+        run: npm run wp-env -- stop --config=.wp-env.e2e.json
