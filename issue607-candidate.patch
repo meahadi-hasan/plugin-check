@@ -1,0 +1,474 @@
+diff --git a/.wp-env.e2e.json b/.wp-env.e2e.json
+new file mode 100644
+--- /dev/null
++++ b/.wp-env.e2e.json
+@@ -0,0 +1,13 @@
++{
++  "$schema": "https://schemas.wp.org/trunk/wp-env.json",
++  "core": null,
++  "plugins": [
++    ".",
++    "./tests/e2e/fixtures/pcp-e2e-fixture",
++    "./tests/behat/testdata/pcp-addon",
++    "./tests/e2e/fixtures/inactive-fixture"
++  ],
++  "phpVersion": "8.3",
++  "port": 9430,
++  "testsPort": 9431
++}
+diff --git a/tests/e2e/README.md b/tests/e2e/README.md
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/README.md
+@@ -0,0 +1,20 @@
++# Admin workflow end-to-end test draft (#607)
++
++This suite drives a disposable WordPress administrator session with Chromium and confirms the actual discovery, setup, execution and cleanup AJAX traffic. It does not mock check outcomes. It intentionally fails on runtime and cleanup errors. No credentials, cookies or nonces are written to the JSON results. AI-assisted draft pending contributor review.
++
++## Experimental native wp-env reproduction (not yet executed)
++
++Run from a clean full Plugin Check checkout named `plugin-check`, with Docker, Composer, Node and npm installed, and after applying this draft patch.
++
++1. Install the repository dependencies with `composer install` and `npm ci`.
++2. Install the E2E dependencies with `npm ci --prefix tests/e2e` and Chromium using `npm exec --prefix tests/e2e -- playwright install chromium`.
++3. Start an isolated WordPress environment: `npm run wp-env -- start --config=.wp-env.e2e.json`.
++4. Check that Plugin Check, the active test fixture and the existing Behat add-on are active; leave inactive-fixture inactive. Use the isolated environment's admin credentials; do not use a production account. Verify WordPress is accessible at http://127.0.0.1:9430.
++5. Set `PCP_WP_URL`, `PCP_WP_USER`, `PCP_WP_PASSWORD` (local disposable environment only) and `PCP_E2E_LOG` (optional output path). Run `npm test --prefix tests/e2e`. A nonzero exit is a failed verification. The optional `PCP_E2E_CASE` selects names by substring for isolated reproduction; it is not a substitute for the complete run.
++6. Stop the disposable environment: `npm run wp-env -- stop --config=.wp-env.e2e.json`.
++
++This configuration and native environment workflow are proposed, not yet tested. Confirm wp-env's plugin activation and configuration behavior, lint/format the suite according to the repository, and verify on clean native environments (including repeated runs) before considering a PR or adding a CI workflow. Existing Behat add-on fixture is reused. Do not treat Playground's SQLite results as native MySQL/MariaDB results.
++
++## Playground QA
++
++The included blueprint mounts each fixture separately and activates the active target, PCP and the add-on. For exact run evidence and the dependency/reconstruction limitations, see the associated QA report. The intentionally inactive target must remain inactive.
+diff --git a/tests/e2e/admin-e2e.cjs b/tests/e2e/admin-e2e.cjs
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/admin-e2e.cjs
+@@ -0,0 +1,273 @@
++// GPL-2.0-or-later. Draft for #607, exclusively for a disposable local WordPress site.
++const assert = require( 'node:assert/strict' );
++const fs = require( 'node:fs' );
++const { chromium } = require( 'playwright' );
++
++const active = 'pcp-e2e-fixture/pcp-e2e-fixture.php';
++const inactive = 'inactive-fixture/load.php';
++const expectedCode = 'WordPress.Security.EscapeOutput.OutputNotEscaped';
++const runtime = [
++	'enqueued_scripts_size',
++	'enqueued_styles_size',
++	'enqueued_styles_scope',
++	'enqueued_scripts_scope',
++	'non_blocking_scripts',
++	'example_runtime',
++];
++const actions = {
++	get: 'plugin_check_get_checks_to_run',
++	setup: 'plugin_check_set_up_environment',
++	run: 'plugin_check_run_checks',
++	cleanup: 'plugin_check_clean_up_environment',
++};
++const opts = { 'include-experimental': '0', 'use-ai': '0', 'use-pcpignore': '0' };
++const base = new URL( process.env.PCP_WP_URL || 'http://127.0.0.1:9400' );
++assert.ok( [ '127.0.0.1', 'localhost', '[::1]' ].includes( base.hostname ) &&
++	[ 'http:', 'https:' ].includes( base.protocol ) && base.pathname === '/' &&
++	! base.username && ! base.password && ! base.search && ! base.hash, 'Disposable loopback WordPress root required.' );
++assert.ok( process.env.PCP_WP_USER && process.env.PCP_WP_PASSWORD, 'Set test-instance credentials via environment.' );
++const report = { cases: [] };
++const logPath = process.env.PCP_E2E_LOG || 'e2e-results.json';
++function save() {
++	fs.writeFileSync( logPath, JSON.stringify( report, null, 2 ) + '\n' );
++}
++function findings( data ) {
++	const items = [];
++	for ( const kind of [ 'errors', 'warnings' ] ) {
++		const tree = data?.[ kind ];
++		assert.ok( tree && typeof tree === 'object', 'Missing result tree: ' + kind );
++		for ( const [ file, lines ] of Object.entries( tree ) ) {
++			for ( const [ line, columns ] of Object.entries( lines ) ) {
++				for ( const [ column, entries ] of Object.entries( columns ) ) {
++					assert.ok( Array.isArray( entries ) );
++					for ( const entry of entries ) {
++						assert.equal( typeof entry.code, 'string' );
++						items.push( { file, line, column, code: entry.code, kind } );
++					}
++				}
++			}
++		}
++	}
++	return items;
++}
++function formRecord( form, status, data ) {
++	const action = form.get( 'action' );
++	const item = {
++		action, status, success: data?.success === true,
++		responseShape: data === null ? "null" : typeof data,
++		primitiveResponse: typeof data === "number" || typeof data === "boolean" ? data : undefined,
++		noncePresent: Boolean( form.get( 'nonce' ) ),
++		plugin: form.get( 'plugin' ), checks: form.getAll( 'checks[]' ),
++		categories: form.getAll( 'categories[]' ), types: form.getAll( 'types[]' ),
++		options: Object.fromEntries( Object.keys( opts ).map( ( key ) => [ key, form.get( key ) ] ) ),
++		message: data?.data?.message,
++		errorDetails: Array.isArray( data?.data ) ? data.data.map( ( entry ) => ( { code: entry.code, message: entry.message } ) ) : undefined,
++		scheduled: data?.data?.checks,
++		responseKeys: data?.data && Object.keys( data.data ),
++	};
++	if ( action === actions.run && item.success ) {
++		item.findings = findings( data.data );
++	}
++	return item;
++}
++function requireSuccess( r ) {
++	assert.ok( r.status >= 200 && r.status < 300 && r.success, JSON.stringify( r ).slice( 0, 1800 ) );
++	assert.ok( r.noncePresent );
++}
++async function main() {
++	const browser = await chromium.launch( { headless: true, ...( process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {} ) } );
++	const page = await browser.newPage( { serviceWorkers: 'block' } );
++	await page.route( '**/*', ( route ) => new URL( route.request().url() ).origin === base.origin ? route.continue() : route.abort() );
++	page.setDefaultTimeout( 30000 );
++	try {
++		await page.goto( new URL( '/wp-login.php', base ).href );
++		await page.locator( '#user_login' ).fill( process.env.PCP_WP_USER );
++		await page.locator( '#user_pass' ).fill( process.env.PCP_WP_PASSWORD );
++		await Promise.all( [
++			page.waitForURL( ( url ) => url.origin === base.origin && url.pathname.includes( '/wp-admin/' ) ),
++			page.locator( '#wp-submit' ).click(),
++		] );
++		const admin = new URL( '/wp-admin/tools.php?page=plugin-check', base ).href;
++		await page.goto( admin );
++		const select = page.locator( '#plugin-check__plugins-dropdown' );
++		await select.waitFor();
++		const button = page.locator( '#plugin-check__submit' );
++		const result = page.locator( '#plugin-check__results' );
++		const clientError = page.locator( '#plugin-check__client-error' );
++		const exportControls = page.locator( '#plugin-check__export-controls' );
++		const categoryBoxes = page.locator( 'input[name=categories]' );
++		const requests = [];
++		page.on( 'request', ( req ) => {
++			const url = new URL( req.url() );
++			if ( url.origin === base.origin && url.pathname.endsWith( '/wp-admin/admin-ajax.php' ) && req.method() === 'POST' ) {
++				requests.push( req );
++			}
++		} );
++		async function api( action, fields = {}, nonceOverride ) {
++			const nonce = nonceOverride ?? await page.evaluate( () => PLUGIN_CHECK.nonce );
++			const form = new URLSearchParams( { action, nonce, ...opts } );
++			for ( const [ key, value ] of Object.entries( fields ) ) {
++				if ( Array.isArray( value ) ) {
++					for ( const entry of value ) form.append( key + '[]', entry );
++				} else {
++					form.set( key, value );
++				}
++			}
++			const response = await page.request.post( new URL( '/wp-admin/admin-ajax.php', base ).href, {
++				data: form.toString(),
++				headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
++				maxRedirects: 0,
++				timeout: 90000,
++			} );
++			let data;
++			let parseFailure;
++			try { data = await response.json(); } catch {
++				const body = await response.text();
++				const i = body.lastIndexOf( '{"success":false' );
++				if ( i >= 0 ) {
++					try { data = JSON.parse( body.slice( i ) ); } catch {}
++				}
++				parseFailure = { length: body.length, containsHtml: /<[^>]+>/.test( body ), containsJsonError: i >= 0,
++					knownMessages: [ 'Error establishing a database connection', 'Internal Server Error', 'There has been a critical error on this website', 'Fatal error', 'database is locked', 'WordPress database error', 'No such table', 'Error selecting database' ].filter( ( message ) => body.toLowerCase().includes( message.toLowerCase() ) ) };
++			}
++			const record = formRecord( form, response.status(), data );
++			if ( parseFailure ) record.parseFailure = parseFailure;
++			return record;
++		}
++		async function clean() {
++			const r = await api( actions.cleanup );
++			requireSuccess( r );
++			return r;
++		}
++		async function runCase( name, fn ) {
++			if ( process.env.PCP_E2E_CASE && ! name.includes( process.env.PCP_E2E_CASE ) ) return;
++			if ( process.env.PCP_E2E_FOCUSED && ! /runtime-only|invalid nonce|invalid check/.test( name ) ) return;
++			const item = { name, pass: false, evidence: [] };
++			report.cases.push( item );
++			try {
++				await fn( item );
++				item.pass = true;
++
++			} catch ( error ) {
++				item.error = error.message;
++
++			} finally {
++				try { item.cleanup = await clean(); } catch ( error ) { item.cleanupError = error.message; item.pass = false; }
++				console.log( ( item.pass ? 'PASS: ' : 'FAIL: ' ) + name + ( item.pass ? '' : ': ' + ( item.error || item.cleanupError || '' ).slice( 0, 700 ) ) );
++				save();
++			}
++		}
++		async function uiScan( item, plugin, categories ) {
++			await page.goto( admin );
++			await select.selectOption( plugin );
++			for ( const box of await categoryBoxes.all() ) {
++				await box.setChecked( categories === 'all' || categories.includes( await box.getAttribute( 'value' ) ) );
++			}
++			for ( const box of await page.locator( 'input[name=types]' ).all() ) await box.check();
++			for ( const option of Object.keys( opts ) ) {
++				const box = page.locator( '#plugin-check__' + option );
++				if ( await box.count() ) await box.uncheck();
++			}
++			const start = requests.length;
++			await button.click();
++			await page.waitForFunction( () => ! document.querySelector( '#plugin-check__submit' ).disabled, undefined, { timeout: 240000 } );
++			const forms = [];
++			for ( const req of requests.slice( start ) ) {
++				const type = req.headers()[ 'content-type' ];
++				const buf = req.postDataBuffer();
++				if ( ! buf || ! type || ! /^(multipart\/form-data|application\/x-www-form-urlencoded)(?:;|$)/i.test( type ) ) continue;
++				const form = await new Response( buf, { headers: { 'Content-Type': type } } ).formData();
++				if ( ! Object.values( actions ).includes( form.get( 'action' ) ) ) continue;
++				const resp = await req.response();
++				let data = null;
++				try { data = await resp?.json(); } catch {}
++				forms.push( formRecord( form, resp?.status() || 0, data ) );
++			}
++			item.evidence = forms;
++			item.ui = { complete: await result.getByText( /Checks complete\./ ).count() > 0, clientError: await clientError.isVisible(), exportVisible: await exportControls.isVisible() };
++			item.ui.codes = ( await result.locator( 'td[data-label="Code"]' ).allTextContents() ).map( ( s ) => s.trim() );
++			save();
++			assert.ok( forms.length >= 4, 'Discovery/setup/scan/cleanup expected.' );
++			forms.forEach( requireSuccess );
++			assert.deepEqual( [ forms[ 0 ].action, forms[ 1 ].action, forms.at( -1 ).action ], [ actions.get, actions.setup, actions.cleanup ] );
++			const scheduled = forms[ 0 ].scheduled;
++			assert.ok( scheduled?.length && new Set( scheduled ).size === scheduled.length );
++			assert.deepEqual( forms[ 1 ].checks, scheduled );
++			assert.deepEqual( forms.slice( 2, -1 ).map( ( r ) => { assert.equal( r.action, actions.run ); assert.equal( r.checks.length, 1 ); return r.checks[ 0 ]; } ), scheduled );
++			assert.ok( item.ui.complete && ! item.ui.clientError && item.ui.exportVisible, 'Completed results and exports required.' );
++			return forms;
++		}
++		await runCase( 'inactive plugin UI security scan', async ( item ) => {
++			const forms = await uiScan( item, inactive, [ 'security' ] );
++			assert.ok( forms[ 0 ].scheduled.includes( 'late_escaping' ) );
++			assert.ok( item.ui.codes.includes( expectedCode ) );
++		} );
++		await runCase( 'explicit add-on static check without runtime setup', async ( item ) => {
++			const fields = { plugin: active, checks: [ 'example_static' ] };
++			for ( const [ action, extra ] of [ [ actions.get, {} ], [ actions.setup, {} ], [ actions.run, { types: [ 'error', 'warning' ] } ] ] ) {
++				const r = await api( action, { ...fields, ...extra } );
++				item.evidence.push( r ); save(); requireSuccess( r );
++				if ( action === actions.get ) assert.deepEqual( r.scheduled, fields.checks );
++				if ( action === actions.run ) assert.ok( r.findings.some( ( x ) => x.code === 'prohibited_text_detected' ) );
++			}
++		} );
++		await runCase( 'all selected admin categories, active fixture', async ( item ) => {
++			const forms = await uiScan( item, active, 'all' );
++			for ( const slug of runtime ) assert.ok( forms[ 0 ].scheduled.includes( slug ), 'Missing runtime check: ' + slug );
++			for ( const slug of [ 'late_escaping', 'plugin_review_phpcs', 'example_static' ] ) assert.ok( forms[ 0 ].scheduled.includes( slug ), 'Missing check: ' + slug );
++			assert.ok( ! forms[ 0 ].scheduled.includes( 'example_experimental' ) );
++			assert.ok( item.ui.codes.includes( expectedCode ) && item.ui.codes.includes( 'prohibited_text_detected' ) && item.ui.codes.includes( 'ExampleRuntimeCheck.ForbiddenScript' ) );
++		} );
++		await runCase( 'addon category UI (static + runtime)', async ( item ) => {
++			const forms = await uiScan( item, active, [ 'new_category' ] );
++			assert.deepEqual( new Set( forms[ 0 ].scheduled ), new Set( [ 'example_static', 'example_runtime' ] ) );
++			assert.ok( item.ui.codes.includes( 'prohibited_text_detected' ) && item.ui.codes.includes( 'ExampleRuntimeCheck.ForbiddenScript' ) );
++		} );
++		for ( const slug of [ 'enqueued_scripts_size', 'example_runtime' ] ) {
++			await runCase( 'explicit runtime-only AJAX: ' + slug, async ( item ) => {
++				const fields = { plugin: active, checks: [ slug ] };
++				for ( const [ action, extra ] of [ [ actions.get, {} ], [ actions.setup, {} ], [ actions.run, { types: [ 'error', 'warning' ] } ] ] ) {
++					const r = await api( action, { ...fields, ...extra } );
++					item.evidence.push( r ); save(); requireSuccess( r );
++					if ( action === actions.get ) assert.deepEqual( r.scheduled, fields.checks );
++					if ( action === actions.setup ) assert.match( r.message, /Runtime environment setup successful/ );
++					if ( action === actions.run && slug === 'example_runtime' ) {
++						assert.ok( r.findings.some( ( x ) => x.code === 'ExampleRuntimeCheck.ForbiddenScript' && x.file === 'fixture.js' ) );
++					}
++				}
++				const cleanup = await clean(); item.evidence.push( cleanup ); assert.match( cleanup.message, /Runtime environment cleanup successful/ );
++				const again = await clean(); item.evidence.push( again ); assert.match( again.message, /was not prepared/ );
++			} );
++		}
++		await runCase( 'invalid nonce rejected', async ( item ) => {
++			const r = await api( actions.get, { plugin: inactive, categories: [ 'security' ] }, 'invalid' );
++			item.evidence.push( r );
++			assert.equal( r.status, 403 ); assert.equal( r.success, false );
++			assert.ok( r.errorDetails?.some( ( e ) => e.code === 'invalid-nonce' ) || r.primitiveResponse === -1, 'Expected nonce rejection evidence.' );
++		} );
++		await runCase( 'invalid check rejected', async ( item ) => {
++			const r = await api( actions.get, { plugin: inactive, checks: [ 'invalid-e2e-check' ] } );
++			item.evidence.push( r );
++			assert.equal( r.status, 403 ); assert.equal( r.success, false );
++			assert.ok( r.errorDetails?.some( ( e ) => e.code === 'invalid-checks' ), 'Expected invalid-checks error.' );
++		} );
++		await runCase( 'inactive target discovery omits runtime checks', async ( item ) => {
++			const r = await api( actions.get, { plugin: inactive } );
++			item.evidence.push( r ); requireSuccess( r );
++			assert.ok( r.scheduled.includes( 'late_escaping' ) );
++			assert.ok( runtime.every( ( slug ) => ! r.scheduled.includes( slug ) ) );
++		} );
++		await runCase( 'repeat inactive UI scan after other cases', async ( item ) => {
++			await uiScan( item, inactive, [ 'security' ] );
++			assert.ok( item.ui.codes.includes( expectedCode ) );
++		} );
++	} finally {
++		await browser.close(); save();
++	}
++	report.passed = report.cases.filter( ( x ) => x.pass ).length;
++	report.failed = report.cases.length - report.passed;
++	assert.ok( report.cases.length > 0, 'No E2E cases matched.' );
++	save();
++	if ( report.failed ) process.exitCode = 1;
++}
++main().catch( ( error ) => { report.fatal = error.message; save(); console.error( error.message ); process.exitCode = 1; } );
+diff --git a/tests/e2e/blueprint.json b/tests/e2e/blueprint.json
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/blueprint.json
+@@ -0,0 +1 @@
++{"steps":[{"step":"activatePlugin","pluginPath":"plugin-check/plugin.php"},{"step":"activatePlugin","pluginPath":"pcp-e2e-fixture/pcp-e2e-fixture.php"},{"step":"activatePlugin","pluginPath":"pcp-addon/pcp-addon.php"}]}
+diff --git a/tests/e2e/fixtures/inactive-fixture/load.php b/tests/e2e/fixtures/inactive-fixture/load.php
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/fixtures/inactive-fixture/load.php
+@@ -0,0 +1,24 @@
++<?php
++/**
++ * Plugin Name: Test Plugin escape output with Errors for Plugin Check
++ * Plugin URI: https://github.com/WordPress/plugin-check
++ * Requires at least: 6.0
++ * Requires PHP: 5.6
++ * Version: 1.0.0 Beta
++ * Author: WordPress Performance Team
++ * Author URI: https://make.wordpress.org/performance/
++ * License: GPLv2 or later
++ * License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
++ * Text Domain: Test-plugin-check_errors
++ * Domain Path: /languages
++ *
++ * @package test-plugin-check-errors
++ */
++
++/**
++ * File contains errors related to escape output issues.
++ */
++
++$test = '<p><strong>Hello World!</strong></p>';
++
++echo $test;
+diff --git a/tests/e2e/fixtures/pcp-e2e-fixture/fixture.js b/tests/e2e/fixtures/pcp-e2e-fixture/fixture.js
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/fixtures/pcp-e2e-fixture/fixture.js
+@@ -0,0 +1 @@
++// Intentionally empty fixture script.
+diff --git a/tests/e2e/fixtures/pcp-e2e-fixture/pcp-e2e-fixture.php b/tests/e2e/fixtures/pcp-e2e-fixture/pcp-e2e-fixture.php
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/fixtures/pcp-e2e-fixture/pcp-e2e-fixture.php
+@@ -0,0 +1,24 @@
++<?php
++/**
++ * Plugin Name: PCP Admin E2E Fixture
++ * Description: Deliberate findings for Plugin Check's isolated test site.
++ * Version: 1.0.0
++ * Requires at least: 6.3
++ * Requires PHP: 7.4
++ * License: GPL-2.0-or-later
++ * Text Domain: pcp-e2e-fixture
++ *
++ * @package plugin-check
++ */
++
++// I am bad (marker for the existing Behat add-on fixture).
++function pcp_e2e_fixture_unescaped( $value ) {
++	echo $value; // Deliberate late-escaping finding; never called.
++}
++
++add_action(
++	'wp_enqueue_scripts',
++	static function () {
++		wp_enqueue_script( 'pcp-e2e-fixture', plugins_url( 'fixture.js', __FILE__ ), array(), '1.0.0', false );
++	}
++);
+diff --git a/tests/e2e/fixtures/pcp-e2e-fixture/readme.txt b/tests/e2e/fixtures/pcp-e2e-fixture/readme.txt
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/fixtures/pcp-e2e-fixture/readme.txt
+@@ -0,0 +1,9 @@
++=== PCP Admin E2E Fixture ===
++Contributors: wordpressdotorg
++Requires at least: 6.3
++Tested up to: 7.2
++Requires PHP: 7.4
++Stable tag: 1.0.0
++License: GPL-2.0-or-later
++
++Isolated testing fixture for Plugin Check. Do not install on production sites.
+diff --git a/tests/e2e/package-lock.json b/tests/e2e/package-lock.json
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/package-lock.json
+@@ -0,0 +1,45 @@
++{
++  "name": "plugin-check-admin-e2e",
++  "version": "0.0.0",
++  "lockfileVersion": 3,
++  "requires": true,
++  "packages": {
++    "": {
++      "name": "plugin-check-admin-e2e",
++      "version": "0.0.0",
++      "devDependencies": {
++        "playwright": "1.66.1"
++      },
++      "engines": {
++        "node": ">=20.10.0"
++      }
++    },
++    "node_modules/playwright": {
++      "version": "1.66.1",
++      "resolved": "https://registry.npmjs.org/playwright/-/playwright-1.66.1.tgz",
++      "integrity": "sha512-dc9JMi1mUPTn0lNKkxLZQBFbFV3pU2xJjjCKx6mNi20ipII36WjWGsf+Yh/J7HrL5dxl4QtR3G892K/FLabMPw==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "playwright-core": "1.66.1"
++      },
++      "bin": {
++        "playwright": "cli.js"
++      },
++      "engines": {
++        "node": ">=20"
++      }
++    },
++    "node_modules/playwright-core": {
++      "version": "1.66.1",
++      "resolved": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz",
++      "integrity": "sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==",
++      "license": "Apache-2.0",
++      "bin": {
++        "playwright-core": "cli.js"
++      },
++      "engines": {
++        "node": ">=20"
++      }
++    }
++  }
++}
+diff --git a/tests/e2e/package.json b/tests/e2e/package.json
+new file mode 100644
+--- /dev/null
++++ b/tests/e2e/package.json
+@@ -0,0 +1,14 @@
++{
++  "name": "plugin-check-admin-e2e",
++  "private": true,
++  "version": "0.0.0",
++  "engines": {
++    "node": ">=20.10.0"
++  },
++  "devDependencies": {
++    "playwright": "1.66.1"
++  },
++  "scripts": {
++    "test": "node admin-e2e.cjs"
++  }
++}

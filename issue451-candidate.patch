@@ -1,0 +1,352 @@
+--- a/assets/css/plugin-check-admin.css
++++ b/assets/css/plugin-check-admin.css
+@@ -236,4 +236,7 @@
+ .plugin-check__results-row-type--warning span {
+ 	background: rgb(248, 221, 167);
+ 	color: rgb(87, 59, 0);
+-}
+\ No newline at end of file
++}
++#plugin-check__runtime-notice[hidden] {
++	display: none;
++}
+--- a/assets/js/plugin-check-admin.js
++++ b/assets/js/plugin-check-admin.js
+@@ -6,6 +6,9 @@
+ 	);
+ 	const spinner = document.getElementById( 'plugin-check__spinner' );
+ 	const clientError = document.getElementById( 'plugin-check__client-error' );
++	const runtimeNotice = document.getElementById(
++		'plugin-check__runtime-notice'
++	);
+ 	const pluginsList = document.getElementById(
+ 		'plugin-check__plugins-dropdown'
+ 	);
+@@ -133,6 +136,10 @@
+ 		e.preventDefault();
+ 
+ 		resetResults();
++		if ( runtimeNotice ) {
++			runtimeNotice.querySelector( 'p' ).textContent = '';
++			runtimeNotice.hidden = true;
++		}
+ 		announce( defaultString( 'checkingPlugin' ) );
+ 		checkItButton.disabled = true;
+ 		pluginsList.disabled = true;
+@@ -175,6 +182,12 @@
+ 		)
+ 			.then( ( data ) => {
+ 				currentChecks = data.checks;
++				if ( runtimeNotice && data.runtime_checks_notice ) {
++					runtimeNotice.querySelector( 'p' ).textContent =
++						data.runtime_checks_notice;
++					runtimeNotice.hidden = false;
++					announce( data.runtime_checks_notice );
++				}
+ 				return setUpEnvironment(
+ 					plugin,
+ 					currentChecks,
+--- a/includes/Admin/Admin_AJAX.php
++++ b/includes/Admin/Admin_AJAX.php
+@@ -243,11 +243,15 @@
+ 			);
+ 		}
+ 
+-		wp_send_json_success(
+-			array(
+-				'checks' => array_keys( $checks_to_run ),
+-			)
++		$response = array(
++			'checks' => array_keys( $checks_to_run ),
+ 		);
++
++		if ( '' !== $runner->get_runtime_checks_notice() ) {
++			$response['runtime_checks_notice'] = $runner->get_runtime_checks_notice();
++		}
++
++		wp_send_json_success( $response );
+ 	}
+ 
+ 	/**
+--- a/includes/CLI/Plugin_Check_Command.php
++++ b/includes/CLI/Plugin_Check_Command.php
+@@ -314,6 +314,10 @@
+ 
+ 		Plugin_Request_Utility::destroy_runner();
+ 
++		if ( '' !== $runner->get_runtime_checks_notice() ) {
++			WP_CLI::warning( $runner->get_runtime_checks_notice() );
++		}
++
+ 		// Get errors and warnings from the results.
+ 		$errors = array();
+ 		if ( $result && empty( $assoc_args['ignore-errors'] ) ) {
+--- a/includes/Checker/Abstract_Check_Runner.php
++++ b/includes/Checker/Abstract_Check_Runner.php
+@@ -125,6 +125,13 @@
+ 	protected $runtime_environment;
+ 
+ 	/**
++	 * Notice for runtime checks omitted from the most recent check selection.
++	 *
++	 * @var string
++	 */
++	private $runtime_checks_notice = '';
++
++	/**
+ 	 * Whether to include experimental checks.
+ 	 *
+ 	 * @since 1.0.0
+@@ -531,14 +538,16 @@
+ 	 *
+ 	 * @return array An array map of check slugs to Check instances.
+ 	 *
+-	 * @throws Exception Thrown when invalid flag is passed, or Check slug does not exist.
++	 * @throws Invalid_Check_Slug_Exception Thrown when a requested check slug is unavailable.
+ 	 */
+ 	final public function get_checks_to_run() {
+-		$check_slugs = $this->get_check_slugs();
+-		$check_flags = Check_Repository::TYPE_STATIC;
+-
+-		// Check if conditions are met in order to perform Runtime Checks.
+-		if ( $this->allow_runtime_checks() ) {
++		$check_slugs                 = $this->get_check_slugs();
++		$check_flags                 = Check_Repository::TYPE_STATIC;
++		$this->runtime_checks_notice = '';
++
++		// Check if conditions are met in order to perform runtime checks.
++		$allow_runtime_checks = $this->allow_runtime_checks();
++		if ( $allow_runtime_checks ) {
+ 			$check_flags = Check_Repository::TYPE_ALL;
+ 		}
+ 
+@@ -548,14 +557,38 @@
+ 		}
+ 
+ 		$excluded_checks = $this->get_check_exclude_slugs();
++		$categories      = $this->get_categories();
++
++		if ( ! $allow_runtime_checks ) {
++			$runtime_flags  = Check_Repository::TYPE_RUNTIME | ( $check_flags & Check_Repository::INCLUDE_EXPERIMENTAL );
++			$runtime_checks = $this->check_repository->get_checks( $runtime_flags )
++				->include( $check_slugs )
++				->exclude( $excluded_checks );
++
++			if ( $categories ) {
++				$runtime_checks = Check_Categories::filter_checks_by_categories( $runtime_checks, $categories );
++			}
++
++			if ( $runtime_checks->count() ) {
++				$this->runtime_checks_notice = $this->get_runtime_checks_unavailable_notice();
++			}
++		}
++
++		// Preserve validation of explicitly requested checks, with context if runtime checks are unavailable.
++		try {
++			$collection = $this->check_repository->get_checks( $check_flags )
++				->require( $check_slugs )
++				->include( $check_slugs )
++				->exclude( $excluded_checks );
++		} catch ( Invalid_Check_Slug_Exception $error ) {
++			if ( '' !== $this->runtime_checks_notice ) {
++				throw new Invalid_Check_Slug_Exception( $error->getMessage() . ' ' . $this->runtime_checks_notice );
++			}
+ 
+-		$collection = $this->check_repository->get_checks( $check_flags )
+-			->require( $check_slugs ) // Ensures all of the given slugs are valid.
+-			->include( $check_slugs ) // Ensures only the checks with the given slugs are included.
+-			->exclude( $excluded_checks ); // Exclude provided checks from list.
++			throw $error;
++		}
+ 
+-		// Filters the checks by specific categories.
+-		$categories = $this->get_categories();
++		// Filter the checks by specific categories.
+ 		if ( $categories ) {
+ 			$collection = Check_Categories::filter_checks_by_categories( $collection, $categories );
+ 		}
+@@ -564,6 +597,30 @@
+ 	}
+ 
+ 	/**
++	 * Returns an explanation when runtime checks were omitted from the selected checks.
++	 *
++	 * @return string Notice from the most recent get_checks_to_run() call, or an empty string.
++	 */
++	final public function get_runtime_checks_notice(): string {
++		return $this->runtime_checks_notice;
++	}
++
++	/**
++	 * Describes why the selected runtime checks cannot be performed.
++	 *
++	 * @return string Translatable notice.
++	 */
++	protected function get_runtime_checks_unavailable_notice(): string {
++		require_once ABSPATH . 'wp-admin/includes/plugin.php';
++
++		if ( ! is_plugin_active( $this->get_plugin_basename() ) ) {
++			return __( 'Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.', 'plugin-check' );
++		}
++
++		return __( 'Runtime checks cannot run because the runtime environment is unavailable. Check the object-cache drop-in, filesystem access and custom user table configuration on a test site.', 'plugin-check' );
++	}
++
++	/**
+ 	 * Initializes the runtime environment so that runtime checks can be run against a separate set of database tables.
+ 	 *
+ 	 * @since 1.3.0
+--- a/includes/Checker/CLI_Runner.php
++++ b/includes/Checker/CLI_Runner.php
+@@ -246,4 +246,23 @@
+ 
+ 		return parent::allow_runtime_checks();
+ 	}
++
++	/**
++	 * Describes an unavailable runtime environment for the CLI invocation.
++	 *
++	 * @return string Translatable notice.
++	 */
++	protected function get_runtime_checks_unavailable_notice(): string {
++		require_once ABSPATH . 'wp-admin/includes/plugin.php';
++
++		if ( ! $this->initialized_early && is_plugin_active( $this->get_plugin_basename() ) ) {
++			return sprintf(
++				/* translators: %s: WP-CLI argument for loading Plugin Check before WordPress. */
++				__( 'Runtime checks cannot run in this WP-CLI invocation. Load Plugin Check before WordPress with %s on a test site.', 'plugin-check' ),
++				'--require=./wp-content/plugins/plugin-check/cli.php'
++			);
++		}
++
++		return parent::get_runtime_checks_unavailable_notice();
++	}
+ }
+--- a/templates/admin-page.php
++++ b/templates/admin-page.php
+@@ -40,6 +40,7 @@
+ 				<input type="submit" value="<?php esc_attr_e( 'Check it!', 'plugin-check' ); ?>" id="plugin-check__submit" class="button button-primary" />
+ 				<span id="plugin-check__spinner" class="spinner" style="float: none;"></span>
+ 				<div class="notice notice-error is-hidden" role="alert" tabindex="-1" id="plugin-check__client-error"></div>
++				<div class="notice notice-warning" id="plugin-check__runtime-notice" hidden><p></p></div>
+ 				<div class="plugin-check__options">
+ 					<div>
+ 						<h4><?php esc_html_e( 'Categories', 'plugin-check' ); ?></h4>
+--- a/tests/phpunit/tests/Checker/AJAX_Runner_Tests.php
++++ b/tests/phpunit/tests/Checker/AJAX_Runner_Tests.php
+@@ -7,6 +7,7 @@
+ 
+ use WordPress\Plugin_Check\Checker\AJAX_Runner;
+ use WordPress\Plugin_Check\Checker\Check_Result;
++use WordPress\Plugin_Check\Checker\Exception\Invalid_Check_Slug_Exception;
+ use WordPress\Plugin_Check\Checker\Runtime_Environment_Setup;
+ use WordPress\Plugin_Check\Test_Data\Empty_Check;
+ use WordPress\Plugin_Check\Test_Data\Error_Check;
+@@ -257,4 +258,86 @@
+ 
+ 		$runner->run();
+ 	}
++
++	public function test_runtime_notice_for_inactive_plugin_and_reset() {
++		add_filter( 'pre_option_active_plugins', '__return_empty_array' );
++		add_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++
++		try {
++			$runner = new AJAX_Runner();
++			$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++			$runner->set_check_slugs( array() );
++			$runner->set_check_exclude_slugs( array() );
++			$runner->set_experimental_flag( false );
++			$runner->set_categories( array( 'performance' ) );
++
++			$checks = $runner->get_checks_to_run();
++			$this->assertArrayNotHasKey( 'enqueued_scripts_size', $checks );
++			$this->assertArrayHasKey( 'enqueued_resources', $checks );
++			$this->assertStringContainsString( 'inactive', $runner->get_runtime_checks_notice() );
++
++			$runner->set_categories( array( 'security' ) );
++
++			$checks = $runner->get_checks_to_run();
++			$this->assertArrayHasKey( 'late_escaping', $checks );
++			$this->assertSame( '', $runner->get_runtime_checks_notice() );
++		} finally {
++			remove_filter( 'pre_option_active_plugins', '__return_empty_array' );
++			remove_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++		}
++	}
++
++	public function test_runtime_notice_for_explicit_unavailable_check() {
++		add_filter( 'pre_option_active_plugins', '__return_empty_array' );
++		add_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++
++		try {
++			$runner = new AJAX_Runner();
++			$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++			$runner->set_check_slugs( array( 'enqueued_scripts_size' ) );
++			$runner->set_check_exclude_slugs( array() );
++			$runner->set_experimental_flag( false );
++			$runner->set_categories( array() );
++
++			$this->expectException( Invalid_Check_Slug_Exception::class );
++			$this->expectExceptionMessage( 'inactive' );
++			$runner->get_checks_to_run();
++		} finally {
++			remove_filter( 'pre_option_active_plugins', '__return_empty_array' );
++			remove_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++		}
++	}
++
++	public function test_runtime_notice_respects_excluded_checks() {
++		$filter = static function () {
++			return array(
++				'empty_check'   => new Empty_Check(),
++				'runtime_check' => new Runtime_Check(),
++			);
++		};
++
++		add_filter( 'wp_plugin_check_checks', $filter );
++		add_filter( 'pre_option_active_plugins', '__return_empty_array' );
++		add_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++
++		try {
++			$runner = new AJAX_Runner();
++			$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++			$runner->set_check_slugs( array() );
++			$runner->set_experimental_flag( false );
++			$runner->set_categories( array( 'general' ) );
++
++			$runner->set_check_exclude_slugs( array() );
++			$this->assertSame( array( 'empty_check' ), array_keys( $runner->get_checks_to_run() ) );
++			$this->assertStringContainsString( 'inactive', $runner->get_runtime_checks_notice() );
++
++			$runner->set_check_exclude_slugs( array( 'runtime_check' ) );
++			$this->assertSame( array( 'empty_check' ), array_keys( $runner->get_checks_to_run() ) );
++			$this->assertSame( '', $runner->get_runtime_checks_notice() );
++		} finally {
++			remove_filter( 'wp_plugin_check_checks', $filter );
++			remove_filter( 'pre_option_active_plugins', '__return_empty_array' );
++			remove_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++		}
++	}
+ }
+--- a/tests/phpunit/tests/Checker/CLI_Runner_Tests.php
++++ b/tests/phpunit/tests/Checker/CLI_Runner_Tests.php
+@@ -262,4 +262,18 @@
+ 
+ 		$runner->run();
+ 	}
++
++	public function test_runtime_notice_for_late_initialized_cli() {
++		$runner = new CLI_Runner();
++		$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++		$runner->set_check_slugs( array() );
++		$runner->set_check_exclude_slugs( array() );
++		$runner->set_experimental_flag( false );
++		$runner->set_categories( array( 'performance' ) );
++
++		$checks = $runner->get_checks_to_run();
++		$this->assertArrayNotHasKey( 'enqueued_scripts_size', $checks );
++		$this->assertArrayHasKey( 'enqueued_resources', $checks );
++		$this->assertStringContainsString( '--require=', $runner->get_runtime_checks_notice() );
++	}
+ }
