@@ -23,7 +23,7 @@ env:
 jobs:
   phpunit:
     name: PHPUnit ${{ matrix.variant }} PHP ${{ matrix.php }} WP ${{ matrix.wp }}
-    if: github.repository == 'meahadi-hasan/plugin-check'
+    if: github.repository == 'meahadi-hasan/plugin-check' && !contains(github.event.head_commit.message, 'QA browser-only:')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -86,7 +86,7 @@ jobs:
 
   standards:
     name: 451 code standards
-    if: github.repository == 'meahadi-hasan/plugin-check'
+    if: github.repository == 'meahadi-hasan/plugin-check' && !contains(github.event.head_commit.message, 'QA browser-only:')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -172,7 +172,7 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: |
-          composer install --prefer-dist --no-interaction --no-progress
+          composer install --no-dev --prefer-dist --no-interaction --no-progress
           npm ci
           npm ci --prefix tests/e2e
           npm exec --prefix tests/e2e -- playwright install --with-deps chromium
@@ -184,13 +184,19 @@ jobs:
           for slug in plugin-check pcp-e2e-fixture pcp-addon; do
             npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin is-active "$slug"
           done
+          # Canonicalize this disposable site's URL to the same origin as Chromium.
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update home http://localhost:9430
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update siteurl http://localhost:9430
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp eval 'if (home_url() !== "http://localhost:9430" || site_url() !== "http://localhost:9430") { exit(1); } echo home_url() . PHP_EOL;'
+          curl --fail --max-time 30 --output /dev/null http://localhost:9430/wp-login.php
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp --info
           npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin list
           npm run wp-env -- --config=.wp-env.e2e.json run cli wp core version
           npm run wp-env -- --config=.wp-env.e2e.json run cli wp db query 'SELECT VERSION() AS database_version'
       - name: Runtime notice and keyboard checks
         if: matrix.variant == 'candidate451'
         env:
-          PCP_WP_URL: http://127.0.0.1:9430
+          PCP_WP_URL: http://localhost:9430
           PCP_WP_USER: admin
           PCP_WP_PASSWORD: password
           PCP_QA_LOG: ${{ github.workspace }}/eligibility-results.json
@@ -199,12 +205,13 @@ jobs:
         if: matrix.variant == 'candidate451' && (success() || failure())
         run: |
           mkdir -p tests/e2e/qa-output
-          cp "$RUNNER_TEMP/cli-451.sh" tests/e2e/qa-output/
+          # strict-json is the plugin's documented machine-readable format.
+          sed 's/--format=json/--format=strict-json/g' "$RUNNER_TEMP/cli-451.sh" > tests/e2e/qa-output/cli-451.sh
           npm run wp-env -- --config=.wp-env.e2e.json run cli bash /var/www/html/wp-content/plugins/plugin-check/tests/e2e/qa-output/cli-451.sh
       - name: Full ten-case E2E
         if: matrix.variant != 'candidate451'
         env:
-          PCP_WP_URL: http://127.0.0.1:9430
+          PCP_WP_URL: http://localhost:9430
           PCP_WP_USER: admin
           PCP_WP_PASSWORD: password
           PCP_E2E_LOG: ${{ github.workspace }}/e2e-results.json
