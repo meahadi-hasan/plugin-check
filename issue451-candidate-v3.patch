@@ -1,0 +1,1326 @@
+--- a/assets/css/plugin-check-admin.css
++++ b/assets/css/plugin-check-admin.css
+@@ -236,4 +236,7 @@
+ .plugin-check__results-row-type--warning span {
+ 	background: rgb(248, 221, 167);
+ 	color: rgb(87, 59, 0);
+-}
+\ No newline at end of file
++}
++#plugin-check__runtime-notice[hidden] {
++	display: none;
++}
+--- a/assets/js/plugin-check-admin.js
++++ b/assets/js/plugin-check-admin.js
+@@ -30,6 +30,10 @@
+ 		return;
+ 	}
+ 
++	const runtimeNotice = document.getElementById(
++		'plugin-check__runtime-notice'
++	);
++
+ 	let aggregatedResults = createEmptyAggregatedResults();
+ 	let falsePositiveResults = createEmptyAggregatedResults();
+ 	let checksCompleted = false;
+@@ -133,6 +137,10 @@
+ 		e.preventDefault();
+ 
+ 		resetResults();
++		if ( runtimeNotice ) {
++			runtimeNotice.querySelector( 'p' ).textContent = '';
++			runtimeNotice.hidden = true;
++		}
+ 		announce( defaultString( 'checkingPlugin' ) );
+ 		checkItButton.disabled = true;
+ 		pluginsList.disabled = true;
+@@ -175,6 +183,12 @@
+ 		)
+ 			.then( ( data ) => {
+ 				currentChecks = data.checks;
++				if ( runtimeNotice && data.runtime_checks_notice ) {
++					runtimeNotice.querySelector( 'p' ).textContent =
++						data.runtime_checks_notice;
++					runtimeNotice.hidden = false;
++					announce( data.runtime_checks_notice );
++				}
+ 				return setUpEnvironment(
+ 					plugin,
+ 					currentChecks,
+--- a/includes/Admin/Admin_AJAX.php
++++ b/includes/Admin/Admin_AJAX.php
+@@ -235,7 +235,8 @@
+ 			$runner->set_categories( $categories );
+ 			$runner->set_use_ai( $use_ai );
+ 
+-			$checks_to_run = $runner->get_checks_to_run();
++			$runtime_checks_notice = '';
++			$checks_to_run         = $runner->get_checks_to_run( $runtime_checks_notice );
+ 		} catch ( Exception $error ) {
+ 			wp_send_json_error(
+ 				new WP_Error( 'invalid-checks', $error->getMessage() ),
+@@ -243,11 +244,15 @@
+ 			);
+ 		}
+ 
+-		wp_send_json_success(
+-			array(
+-				'checks' => array_keys( $checks_to_run ),
+-			)
++		$response = array(
++			'checks' => array_keys( $checks_to_run ),
+ 		);
++
++		if ( '' !== $runtime_checks_notice ) {
++			$response['runtime_checks_notice'] = $runtime_checks_notice;
++		}
++
++		wp_send_json_success( $response );
+ 	}
+ 
+ 	/**
+--- a/includes/CLI/Plugin_Check_Command.php
++++ b/includes/CLI/Plugin_Check_Command.php
+@@ -302,10 +302,11 @@
+ 			WP_CLI::error( $error->getMessage() );
+ 		}
+ 
+-		$result = false;
++		$result                = false;
++		$runtime_checks_notice = '';
+ 		// Run checks against the plugin.
+ 		try {
+-			$result = $runner->run();
++			$result = $runner->run( $runtime_checks_notice );
+ 		} catch ( Exception $error ) {
+ 			Plugin_Request_Utility::destroy_runner();
+ 
+@@ -314,6 +315,10 @@
+ 
+ 		Plugin_Request_Utility::destroy_runner();
+ 
++		if ( '' !== $runtime_checks_notice ) {
++			WP_CLI::warning( $runtime_checks_notice );
++		}
++
+ 		// Get errors and warnings from the results.
+ 		$errors = array();
+ 		if ( $result && empty( $assoc_args['ignore-errors'] ) ) {
+--- a/includes/Checker/Abstract_Check_Runner.php
++++ b/includes/Checker/Abstract_Check_Runner.php
+@@ -429,10 +429,11 @@
+ 	 *
+ 	 * @since 1.0.0
+ 	 *
++	 * @param string $runtime_checks_notice Optional. Receives the reason selected runtime checks were omitted.
+ 	 * @return Check_Result An object containing all check results.
+ 	 */
+-	final public function run() {
+-		$checks       = $this->get_checks_to_run();
++	final public function run( string &$runtime_checks_notice = '' ) {
++		$checks       = $this->get_checks_to_run( $runtime_checks_notice );
+ 		$preparations = $this->get_shared_preparations( $checks );
+ 		$cleanups     = array();
+ 
+@@ -529,16 +530,19 @@
+ 	 *
+ 	 * @since 1.0.0
+ 	 *
++	 * @param string $runtime_checks_notice Optional. Receives the reason selected runtime checks were omitted.
+ 	 * @return array An array map of check slugs to Check instances.
+ 	 *
+-	 * @throws Exception Thrown when invalid flag is passed, or Check slug does not exist.
++	 * @throws Invalid_Check_Slug_Exception Thrown when a requested check slug is unavailable.
+ 	 */
+-	final public function get_checks_to_run() {
+-		$check_slugs = $this->get_check_slugs();
+-		$check_flags = Check_Repository::TYPE_STATIC;
+-
+-		// Check if conditions are met in order to perform Runtime Checks.
+-		if ( $this->allow_runtime_checks() ) {
++	final public function get_checks_to_run( string &$runtime_checks_notice = '' ) {
++		$check_slugs           = $this->get_check_slugs();
++		$check_flags           = Check_Repository::TYPE_STATIC;
++		$runtime_checks_notice = '';
++
++		// Check if conditions are met in order to perform runtime checks.
++		$allow_runtime_checks = $this->allow_runtime_checks();
++		if ( $allow_runtime_checks ) {
+ 			$check_flags = Check_Repository::TYPE_ALL;
+ 		}
+ 
+@@ -548,14 +552,38 @@
+ 		}
+ 
+ 		$excluded_checks = $this->get_check_exclude_slugs();
++		$categories      = $this->get_categories();
++
++		if ( ! $allow_runtime_checks ) {
++			$runtime_flags  = Check_Repository::TYPE_RUNTIME | ( $check_flags & Check_Repository::INCLUDE_EXPERIMENTAL );
++			$runtime_checks = $this->check_repository->get_checks( $runtime_flags )
++				->include( $check_slugs )
++				->exclude( $excluded_checks );
++
++			if ( $categories ) {
++				$runtime_checks = Check_Categories::filter_checks_by_categories( $runtime_checks, $categories );
++			}
++
++			if ( $runtime_checks->count() ) {
++				$runtime_checks_notice = $this->get_runtime_checks_unavailable_notice();
++			}
++		}
++
++		// Preserve validation of explicitly requested checks, with context if runtime checks are unavailable.
++		try {
++			$collection = $this->check_repository->get_checks( $check_flags )
++				->require( $check_slugs )
++				->include( $check_slugs )
++				->exclude( $excluded_checks );
++		} catch ( Invalid_Check_Slug_Exception $error ) {
++			if ( '' !== $runtime_checks_notice ) {
++				throw new Invalid_Check_Slug_Exception( $error->getMessage() . ' ' . $runtime_checks_notice );
++			}
+ 
+-		$collection = $this->check_repository->get_checks( $check_flags )
+-			->require( $check_slugs ) // Ensures all of the given slugs are valid.
+-			->include( $check_slugs ) // Ensures only the checks with the given slugs are included.
+-			->exclude( $excluded_checks ); // Exclude provided checks from list.
++			throw $error;
++		}
+ 
+-		// Filters the checks by specific categories.
+-		$categories = $this->get_categories();
++		// Filter the checks by specific categories.
+ 		if ( $categories ) {
+ 			$collection = Check_Categories::filter_checks_by_categories( $collection, $categories );
+ 		}
+@@ -564,6 +592,21 @@
+ 	}
+ 
+ 	/**
++	 * Describes why the selected runtime checks cannot be performed.
++	 *
++	 * @return string Translatable notice.
++	 */
++	protected function get_runtime_checks_unavailable_notice(): string {
++		require_once ABSPATH . 'wp-admin/includes/plugin.php';
++
++		if ( ! is_plugin_active( $this->get_plugin_basename() ) ) {
++			return __( 'Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.', 'plugin-check' );
++		}
++
++		return __( 'Runtime checks cannot run because the runtime environment is unavailable. Check the object-cache drop-in, filesystem access and custom user table configuration on a test site.', 'plugin-check' );
++	}
++
++	/**
+ 	 * Initializes the runtime environment so that runtime checks can be run against a separate set of database tables.
+ 	 *
+ 	 * @since 1.3.0
+--- a/includes/Checker/CLI_Runner.php
++++ b/includes/Checker/CLI_Runner.php
+@@ -246,4 +246,23 @@
+ 
+ 		return parent::allow_runtime_checks();
+ 	}
++
++	/**
++	 * Describes an unavailable runtime environment for the CLI invocation.
++	 *
++	 * @return string Translatable notice.
++	 */
++	protected function get_runtime_checks_unavailable_notice(): string {
++		require_once ABSPATH . 'wp-admin/includes/plugin.php';
++
++		if ( ! $this->initialized_early && is_plugin_active( $this->get_plugin_basename() ) ) {
++			return sprintf(
++				/* translators: %s: WP-CLI argument for loading Plugin Check before WordPress. */
++				__( 'Runtime checks cannot run in this WP-CLI invocation. Load Plugin Check before WordPress with %s on a test site.', 'plugin-check' ),
++				'--require=./wp-content/plugins/plugin-check/cli.php'
++			);
++		}
++
++		return parent::get_runtime_checks_unavailable_notice();
++	}
+ }
+--- a/templates/admin-page.php
++++ b/templates/admin-page.php
+@@ -40,6 +40,7 @@
+ 				<input type="submit" value="<?php esc_attr_e( 'Check it!', 'plugin-check' ); ?>" id="plugin-check__submit" class="button button-primary" />
+ 				<span id="plugin-check__spinner" class="spinner" style="float: none;"></span>
+ 				<div class="notice notice-error is-hidden" role="alert" tabindex="-1" id="plugin-check__client-error"></div>
++				<div class="notice notice-warning" id="plugin-check__runtime-notice" hidden><p></p></div>
+ 				<div class="plugin-check__options">
+ 					<div>
+ 						<h4><?php esc_html_e( 'Categories', 'plugin-check' ); ?></h4>
+--- a/tests/phpunit/tests/Checker/AJAX_Runner_Tests.php
++++ b/tests/phpunit/tests/Checker/AJAX_Runner_Tests.php
+@@ -7,6 +7,7 @@
+ 
+ use WordPress\Plugin_Check\Checker\AJAX_Runner;
+ use WordPress\Plugin_Check\Checker\Check_Result;
++use WordPress\Plugin_Check\Checker\Exception\Invalid_Check_Slug_Exception;
+ use WordPress\Plugin_Check\Checker\Runtime_Environment_Setup;
+ use WordPress\Plugin_Check\Test_Data\Empty_Check;
+ use WordPress\Plugin_Check\Test_Data\Error_Check;
+@@ -257,4 +258,88 @@
+ 
+ 		$runner->run();
+ 	}
++
++	public function test_runtime_notice_for_inactive_plugin_and_reset() {
++		add_filter( 'pre_option_active_plugins', '__return_empty_array' );
++		add_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++
++		try {
++			$runner = new AJAX_Runner();
++			$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++			$runner->set_check_slugs( array() );
++			$runner->set_check_exclude_slugs( array() );
++			$runner->set_experimental_flag( false );
++			$runner->set_categories( array( 'performance' ) );
++
++			$runtime_checks_notice = '';
++			$checks                = $runner->get_checks_to_run( $runtime_checks_notice );
++			$this->assertArrayNotHasKey( 'enqueued_scripts_size', $checks );
++			$this->assertArrayHasKey( 'enqueued_resources', $checks );
++			$this->assertStringContainsString( 'inactive', $runtime_checks_notice );
++
++			$runner->set_categories( array( 'security' ) );
++
++			$checks = $runner->get_checks_to_run( $runtime_checks_notice );
++			$this->assertArrayHasKey( 'late_escaping', $checks );
++			$this->assertSame( '', $runtime_checks_notice );
++		} finally {
++			remove_filter( 'pre_option_active_plugins', '__return_empty_array' );
++			remove_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++		}
++	}
++
++	public function test_runtime_notice_for_explicit_unavailable_check() {
++		add_filter( 'pre_option_active_plugins', '__return_empty_array' );
++		add_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++
++		try {
++			$runner = new AJAX_Runner();
++			$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++			$runner->set_check_slugs( array( 'enqueued_scripts_size' ) );
++			$runner->set_check_exclude_slugs( array() );
++			$runner->set_experimental_flag( false );
++			$runner->set_categories( array() );
++
++			$this->expectException( Invalid_Check_Slug_Exception::class );
++			$this->expectExceptionMessage( 'inactive' );
++			$runner->get_checks_to_run();
++		} finally {
++			remove_filter( 'pre_option_active_plugins', '__return_empty_array' );
++			remove_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++		}
++	}
++
++	public function test_runtime_notice_respects_excluded_checks() {
++		$filter = static function () {
++			return array(
++				'empty_check'   => new Empty_Check(),
++				'runtime_check' => new Runtime_Check(),
++			);
++		};
++
++		add_filter( 'wp_plugin_check_checks', $filter );
++		add_filter( 'pre_option_active_plugins', '__return_empty_array' );
++		add_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++
++		try {
++			$runner = new AJAX_Runner();
++			$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++			$runner->set_check_slugs( array() );
++			$runner->set_experimental_flag( false );
++			$runner->set_categories( array( 'general' ) );
++
++			$runner->set_check_exclude_slugs( array() );
++			$runtime_checks_notice = '';
++			$this->assertSame( array( 'empty_check' ), array_keys( $runner->get_checks_to_run( $runtime_checks_notice ) ) );
++			$this->assertStringContainsString( 'inactive', $runtime_checks_notice );
++
++			$runner->set_check_exclude_slugs( array( 'runtime_check' ) );
++			$this->assertSame( array( 'empty_check' ), array_keys( $runner->get_checks_to_run( $runtime_checks_notice ) ) );
++			$this->assertSame( '', $runtime_checks_notice );
++		} finally {
++			remove_filter( 'wp_plugin_check_checks', $filter );
++			remove_filter( 'pre_option_active_plugins', '__return_empty_array' );
++			remove_filter( 'pre_site_option_active_sitewide_plugins', '__return_empty_array' );
++		}
++	}
+ }
+--- a/tests/phpunit/tests/Checker/CLI_Runner_Tests.php
++++ b/tests/phpunit/tests/Checker/CLI_Runner_Tests.php
+@@ -262,4 +262,19 @@
+ 
+ 		$runner->run();
+ 	}
++
++	public function test_runtime_notice_for_late_initialized_cli() {
++		$runner = new CLI_Runner();
++		$runner->set_plugin( plugin_basename( TESTS_PLUGIN_DIR . '/plugin.php' ) );
++		$runner->set_check_slugs( array() );
++		$runner->set_check_exclude_slugs( array() );
++		$runner->set_experimental_flag( false );
++		$runner->set_categories( array( 'performance' ) );
++
++		$runtime_checks_notice = '';
++		$checks                = $runner->get_checks_to_run( $runtime_checks_notice );
++		$this->assertArrayNotHasKey( 'enqueued_scripts_size', $checks );
++		$this->assertArrayHasKey( 'enqueued_resources', $checks );
++		$this->assertStringContainsString( '--require=', $runtime_checks_notice );
++	}
+ }
+--- a/tests/behat/features/plugin-check-remote.feature
++++ b/tests/behat/features/plugin-check-remote.feature
+@@ -33,8 +33,13 @@
+     And STDOUT should be empty
+ 
+   Scenario: Test with valid ZIP
+-    When I run the WP-CLI command `plugin check https://github.com/WordPress/plugin-check/raw/trunk/tests/behat/testdata/foo-bar-wp.zip --fields=code,type --format=csv`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check https://github.com/WordPress/plugin-check/raw/trunk/tests/behat/testdata/foo-bar-wp.zip --fields=code,type --format=csv`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR
+       """
+@@ -50,15 +55,19 @@
+       """
+       hello.php
+       """
+-    And STDERR should be empty
+ 
+   Scenario: Test with valid ZIP and extra wporgapi parameter
+     When I run `wp eval 'echo get_temp_dir();'`
+     Then STDOUT should not be empty
+     And save STDOUT as {TEMP_DIR}
+ 
+-    When I run the WP-CLI command `plugin check https://github.com/WordPress/plugin-check/raw/trunk/tests/behat/testdata/foo-bar-wp.zip#wporgapi:https://raw.githubusercontent.com/WordPress/plugin-check/trunk/tests/behat/testdata/user-detail.json --fields=code,type --format=csv`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check https://github.com/WordPress/plugin-check/raw/trunk/tests/behat/testdata/foo-bar-wp.zip#wporgapi:https://raw.githubusercontent.com/WordPress/plugin-check/trunk/tests/behat/testdata/user-detail.json --fields=code,type --format=csv`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR
+       """
+@@ -74,7 +83,6 @@
+       """
+       hello.php
+       """
+-    And STDERR should be empty
+     And the {TEMP_DIR}/plugin-check/plugin-info.json file should exist
+     And the {TEMP_DIR}/plugin-check/plugin-info.json file should be:
+       """
+--- a/tests/behat/features/plugin-check-severity.feature
++++ b/tests/behat/features/plugin-check-severity.feature
+@@ -62,138 +62,168 @@
+       Long upgrade notice here. Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity`
+-    Then STDOUT should contain:
+-      """
+-      allow_unfiltered_uploads_detected,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      obfuscated_code_detected,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
+-      """
+-    And STDOUT should contain:
+-      """
+-      outdated_tested_upto_header,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      default_readme_text,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      upgrade_notice_limit,WARNING,5
+-      """
+-
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --severity=7`
+-    Then STDOUT should contain:
+-      """
+-      allow_unfiltered_uploads_detected,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      obfuscated_code_detected,ERROR,7
+-      """
+-    And STDOUT should not contain:
+-      """
+-      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
+-      """
+-    And STDOUT should contain:
+-      """
+-      outdated_tested_upto_header,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      default_readme_text,ERROR,7
+-      """
+-    And STDOUT should not contain:
+-      """
+-      upgrade_notice_limit,WARNING,5
+-      """
+-
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --severity=6`
+-    Then STDOUT should contain:
+-      """
+-      allow_unfiltered_uploads_detected,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      obfuscated_code_detected,ERROR,7
+-      """
+-    And STDOUT should not contain:
+-      """
+-      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
+-      """
+-    And STDOUT should contain:
+-      """
+-      outdated_tested_upto_header,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      default_readme_text,ERROR,7
+-      """
+-    And STDOUT should not contain:
+-      """
+-      upgrade_notice_limit,WARNING,5
+-      """
+-
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --error-severity=6`
+-    Then STDOUT should contain:
+-      """
+-      allow_unfiltered_uploads_detected,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      obfuscated_code_detected,ERROR,7
+-      """
+-    And STDOUT should not contain:
+-      """
+-      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
+-      """
+-    And STDOUT should contain:
+-      """
+-      outdated_tested_upto_header,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      default_readme_text,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      upgrade_notice_limit,WARNING,5
+-      """
+-
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --warning-severity=7`
+-    Then STDOUT should contain:
+-      """
+-      allow_unfiltered_uploads_detected,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      obfuscated_code_detected,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
+-      """
+-    And STDOUT should contain:
+-      """
+-      outdated_tested_upto_header,ERROR,7
+-      """
+-    And STDOUT should contain:
+-      """
+-      default_readme_text,ERROR,7
+-      """
+-    And STDOUT should not contain:
+-      """
+-      upgrade_notice_limit,WARNING,5
+-      """
+-
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --error-severity=7 --include-low-severity-errors`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
++      """
++      allow_unfiltered_uploads_detected,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      obfuscated_code_detected,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
++      """
++    And STDOUT should contain:
++      """
++      outdated_tested_upto_header,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      default_readme_text,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      upgrade_notice_limit,WARNING,5
++      """
++
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --severity=7`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
++      """
++      allow_unfiltered_uploads_detected,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      obfuscated_code_detected,ERROR,7
++      """
++    And STDOUT should not contain:
++      """
++      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
++      """
++    And STDOUT should contain:
++      """
++      outdated_tested_upto_header,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      default_readme_text,ERROR,7
++      """
++    And STDOUT should not contain:
++      """
++      upgrade_notice_limit,WARNING,5
++      """
++
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --severity=6`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
++      """
++      allow_unfiltered_uploads_detected,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      obfuscated_code_detected,ERROR,7
++      """
++    And STDOUT should not contain:
++      """
++      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
++      """
++    And STDOUT should contain:
++      """
++      outdated_tested_upto_header,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      default_readme_text,ERROR,7
++      """
++    And STDOUT should not contain:
++      """
++      upgrade_notice_limit,WARNING,5
++      """
++
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --error-severity=6`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
++      """
++      allow_unfiltered_uploads_detected,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      obfuscated_code_detected,ERROR,7
++      """
++    And STDOUT should not contain:
++      """
++      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
++      """
++    And STDOUT should contain:
++      """
++      outdated_tested_upto_header,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      default_readme_text,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      upgrade_notice_limit,WARNING,5
++      """
++
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --warning-severity=7`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
++      """
++      allow_unfiltered_uploads_detected,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      obfuscated_code_detected,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      WordPress.WP.AlternativeFunctions.rand_mt_rand,ERROR,5
++      """
++    And STDOUT should contain:
++      """
++      outdated_tested_upto_header,ERROR,7
++      """
++    And STDOUT should contain:
++      """
++      default_readme_text,ERROR,7
++      """
++    And STDOUT should not contain:
++      """
++      upgrade_notice_limit,WARNING,5
++      """
++
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --error-severity=7 --include-low-severity-errors`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       allow_unfiltered_uploads_detected,ERROR,7
+       """
+@@ -206,8 +236,13 @@
+       WordPress.Security.EscapeOutput.OutputNotEscaped,ERROR_LOW_SEVERITY,5
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --warning-severity=7 --include-low-severity-warnings`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --warning-severity=7 --include-low-severity-warnings`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       allow_unfiltered_uploads_detected,ERROR,7
+       """
+@@ -220,5 +255,10 @@
+       default_readme_text,ERROR,7
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --severity=10`
+-    Then STDOUT should be empty
++    When I try the WP-CLI command `plugin check foo-bar-wp --format=csv --fields=code,type,severity --severity=10`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should be empty
+--- a/tests/behat/features/plugin-check.feature
++++ b/tests/behat/features/plugin-check.feature
+@@ -34,8 +34,13 @@
+       );
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       mt_rand() is discouraged.
+       """
+@@ -52,8 +57,13 @@
+       All output should be run through an escaping function
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --format=csv`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php --format=csv`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       line,column,type,code,message,docs
+       0,0,ERROR,missing_direct_file_access_protection,"PHP file should prevent direct access. Add a check like: if ( ! defined( 'ABSPATH' ) ) exit;",https://developer.wordpress.org/plugins/wordpress-org/common-issues/#direct-file-access
+@@ -61,8 +71,13 @@
+       17,10,ERROR,WordPress.Security.EscapeOutput.OutputNotEscaped,"All output should be run through an escaping function (see the Security sections in the WordPress Developer Handbooks), found '$number'.",https://developer.wordpress.org/apis/security/escaping/#escaping-functions
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --format=csv --fields=line,column,code`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php --format=csv --fields=line,column,code`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       line,column,code
+       0,0,missing_direct_file_access_protection
+@@ -70,20 +85,35 @@
+       17,10,WordPress.Security.EscapeOutput.OutputNotEscaped
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --format=json`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php --format=json`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       {"line":16,"column":15,"type":"ERROR","code":"WordPress.WP.AlternativeFunctions.rand_mt_rand","message":"mt_rand() is discouraged. Use the far less predictable wp_rand() instead.","docs":""}
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --ignore-errors`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php --ignore-errors`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       Success: Checks complete. No errors found.
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --ignore-warnings`
+-    Then STDOUT should not be empty
++    When I try the WP-CLI command `plugin check foo-single.php --ignore-warnings`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not be empty
+ 
+     When I run the WP-CLI command `plugin check foo-single.php --checks=plugin_review_phpcs`
+     Then STDOUT should contain:
+@@ -95,8 +125,13 @@
+       WordPress.Security.EscapeOutput.OutputNotEscaped
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --exclude-checks=late_escaping`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-single.php --exclude-checks=late_escaping`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       WordPress.Security.EscapeOutput.OutputNotEscaped
+       """
+@@ -136,8 +171,13 @@
+       WordPress.Security.EscapeOutput.OutputNotEscaped
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --ignore-codes=WordPress.WP.AlternativeFunctions.rand_mt_rand`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-single.php --ignore-codes=WordPress.WP.AlternativeFunctions.rand_mt_rand`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       WordPress.WP.AlternativeFunctions.rand_mt_rand
+       """
+@@ -146,8 +186,13 @@
+       WordPress.Security.EscapeOutput.OutputNotEscaped
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --ignore-codes=WordPress.Security.EscapeOutput.OutputNotEscaped`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-single.php --ignore-codes=WordPress.Security.EscapeOutput.OutputNotEscaped`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       WordPress.Security.EscapeOutput.OutputNotEscaped
+       """
+@@ -156,8 +201,13 @@
+       WordPress.WP.AlternativeFunctions.rand_mt_rand
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --ignore-codes="WordPress.WP.AlternativeFunctions.rand_mt_rand,WordPress.Security.EscapeOutput.OutputNotEscaped"`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-single.php --ignore-codes="WordPress.WP.AlternativeFunctions.rand_mt_rand,WordPress.Security.EscapeOutput.OutputNotEscaped"`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       WordPress.Security.EscapeOutput.OutputNotEscaped
+       """
+@@ -166,21 +216,36 @@
+       WordPress.WP.AlternativeFunctions.rand_mt_rand
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --format=json --fields=line,column,type,code`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php --format=json --fields=line,column,type,code`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       FILE:
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --format=strict-json --fields=line,column,type,code`
+-    Then STDOUT should be valid JSON
++    When I try the WP-CLI command `plugin check foo-single.php --format=strict-json --fields=line,column,type,code`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should be valid JSON
+     And STDOUT should not contain:
+       """
+       FILE:
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --format=ctrf`
+-    Then STDOUT should be valid JSON
++    When I try the WP-CLI command `plugin check foo-single.php --format=ctrf`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should be valid JSON
+     And STDOUT should contain:
+       """
+       "reportFormat": "CTRF"
+@@ -190,8 +255,13 @@
+       FILE:
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --format=strict-ctrf`
+-    Then STDOUT should be valid JSON
++    When I try the WP-CLI command `plugin check foo-single.php --format=strict-ctrf`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should be valid JSON
+     And STDOUT should contain:
+       """
+       "reportFormat": "CTRF"
+@@ -216,8 +286,13 @@
+       === John's — Post & Counter ===
+       """
+ 
+-    When I run the WP-CLI command `plugin check johns-post-counter --format=csv --fields=code,type`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check johns-post-counter --format=csv --fields=code,type`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       mismatched_plugin_name,WARNING
+       """
+@@ -250,14 +325,24 @@
+       echo $value;
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-plugin`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-plugin`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       FILE: subdirectory/bar.php
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-plugin --exclude-directories=subdirectory`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-plugin --exclude-directories=subdirectory`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       FILE: subdirectory/bar.php
+       """
+@@ -301,8 +386,13 @@
+       $value = 1;
+       echo $value;
+       """
+-    When I run the WP-CLI command `plugin check foo-plugin`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-plugin`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       FILE: bar.php
+       """
+@@ -311,8 +401,13 @@
+       FILE: foobar.php
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-plugin --exclude-files=bar.php`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-plugin --exclude-files=bar.php`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       FILE: foobar.php
+       """
+@@ -321,8 +416,13 @@
+       FILE: bar.php
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-plugin --exclude-files=subdirectory/error.php`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-plugin --exclude-files=subdirectory/error.php`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       FILE: subdirectory/error.php
+       """
+@@ -351,14 +451,24 @@
+       docs/
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-plugin`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-plugin`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       FILE: docs/example.php
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-plugin --use-pcpignore`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-plugin --use-pcpignore`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       FILE: docs/example.php
+       """
+@@ -394,8 +504,13 @@
+       docs/
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-plugin --use-pcpignore`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-plugin --use-pcpignore`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       FILE: docs/example.php
+       """
+@@ -486,8 +601,13 @@
+       );
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --require=./wp-content/plugins/plugin-check/cli.php`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php --require=./wp-content/plugins/plugin-check/cli.php`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       mt_rand() is discouraged.
+       """
+@@ -544,8 +664,13 @@
+       """
+     And I run the WP-CLI command `plugin deactivate plugin-check`
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php --require=./wp-content/plugins/plugin-check/cli.php`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php --require=./wp-content/plugins/plugin-check/cli.php`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       mt_rand() is discouraged.
+       """
+@@ -630,8 +755,12 @@
+ 
+       """
+ 
+-    When I run the WP-CLI command `plugin check {RUN_DIR}/external-folder/foo-plugin`
+-    Then STDERR should be empty
++    When I try the WP-CLI command `plugin check {RUN_DIR}/external-folder/foo-plugin`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
+     And STDOUT should contain:
+       """
+       trademarked_term
+@@ -661,8 +790,12 @@
+ 
+       """
+ 
+-    When I run the WP-CLI command `plugin check {RUN_DIR}/external-folder/pxzvccv345nhg/ --format=csv --fields=code,type`
+-    Then STDERR should be empty
++    When I try the WP-CLI command `plugin check {RUN_DIR}/external-folder/pxzvccv345nhg/ --format=csv --fields=code,type`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
+     And STDOUT should contain:
+       """
+       textdomain_mismatch,WARNING
+@@ -672,8 +805,12 @@
+       no_plugin_readme,ERROR
+       """
+ 
+-    When I run the WP-CLI command `plugin check {RUN_DIR}/external-folder/pxzvccv345nhg/ --format=csv --fields=code,type --slug=foo-sample`
+-    Then STDERR should be empty
++    When I try the WP-CLI command `plugin check {RUN_DIR}/external-folder/pxzvccv345nhg/ --format=csv --fields=code,type --slug=foo-sample`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
+     And STDOUT should not contain:
+       """
+       textdomain_mismatch,WARNING
+@@ -769,22 +906,37 @@
+       """
+ 
+     # Running static checks, including the one from pcp-addon
+-    When I run the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run in this WP-CLI invocation. Load Plugin Check before WordPress with --require=./wp-content/plugins/plugin-check/cli.php on a test site.
++      """
++    And STDOUT should contain:
+       """
+       prohibited_text_detected,ERROR
+       """
+ 
+     # Same again, but after filtering only to the new categories from pcp-addon
+-    When I run the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv --categories=new_category`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv --categories=new_category`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run in this WP-CLI invocation. Load Plugin Check before WordPress with --require=./wp-content/plugins/plugin-check/cli.php on a test site.
++      """
++    And STDOUT should contain:
+       """
+       prohibited_text_detected,ERROR
+       """
+ 
+     # Running experimental checks, including the one from pcp-addon
+-    When I run the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv --include-experimental`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv --include-experimental`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run in this WP-CLI invocation. Load Plugin Check before WordPress with --require=./wp-content/plugins/plugin-check/cli.php on a test site.
++      """
++    And STDOUT should contain:
+       """
+       experimental_text_detected,ERROR
+       """
+@@ -851,8 +1003,13 @@
+       """
+ 
+     # Same again but without requiring the cli.php file, to verify object-cache.php was properly cleared again
+-    When I run the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-sample --fields=code,type --format=csv`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run in this WP-CLI invocation. Load Plugin Check before WordPress with --require=./wp-content/plugins/plugin-check/cli.php on a test site.
++      """
++    And STDOUT should contain:
+       """
+       WordPress.WP.EnqueuedResourceParameters.NotInFooter,WARNING
+       """
+@@ -904,8 +1061,13 @@
+       );
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-single.php`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-single.php`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       Success: Checks complete. No errors found.
+       """
+@@ -973,8 +1135,13 @@
+     And I run the WP-CLI command `i18n make-mo wp-content/plugins/foo-sample/foo-sample-ne_NP.po`
+     And I run the WP-CLI command `site switch-language ne_NP`
+ 
+-    When I run the WP-CLI command `plugin check foo-sample`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-sample`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       mismatched_plugin_name
+       """
+@@ -1012,8 +1179,13 @@
+ 
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-sample`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-sample`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       readme_invalid_contributors
+       """
+@@ -1117,8 +1289,13 @@
+ 
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-sample`
+-    Then STDOUT should contain:
++    When I try the WP-CLI command `plugin check foo-sample`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should contain:
+       """
+       plugin_header_unsupported_plugin_name
+       """
+@@ -1141,8 +1318,13 @@
+ 
+       """
+ 
+-    When I run the WP-CLI command `plugin check foo-sample --slug=custom-slug`
+-    Then STDOUT should not contain:
++    When I try the WP-CLI command `plugin check foo-sample --slug=custom-slug`
++    Then the return code should be 0
++    And STDERR should be:
++      """
++      Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.
++      """
++    And STDOUT should not contain:
+       """
+       textdomain_mismatch
+       """
