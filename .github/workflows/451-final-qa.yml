@@ -1,0 +1,364 @@
+# AI-assisted fork-only QA; no upstream submission. Only the prepare job may push a new named feature branch.
+name: 451 final pre-submission QA (fork only)
+'on':
+  push:
+    branches:
+    - qa/native-ci-20261226
+    paths:
+    - .github/workflows/451-final-qa.yml
+permissions:
+  contents: read
+env:
+  BASE_SHA: 858834a216cf7a26d0775b949f4843f72a88f816
+  FEATURE_BRANCH: feature/451-runtime-eligibility
+jobs:
+  prepare:
+    name: Create and verify clean feature branch
+    if: github.repository == 'meahadi-hasan/plugin-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.candidate.outputs.sha }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+        persist-credentials: true
+    - name: Apply immutable candidate and create only the new feature branch
+      id: candidate
+      run: |
+        set -euo pipefail
+        cp issue451-candidate-v3.patch "$RUNNER_TEMP/v3.patch"
+        echo "eec4d326d1b522004561fa52c14715481938be4979ffaf9352532c945d39e286  $RUNNER_TEMP/v3.patch" | sha256sum -c -
+        test "$(git rev-parse origin/trunk)" = "$BASE_SHA"
+        git checkout --detach "$BASE_SHA"
+        git apply --check "$RUNNER_TEMP/v3.patch"
+        git apply "$RUNNER_TEMP/v3.patch"
+        git diff --check
+        cat > "$RUNNER_TEMP/expected-files" <<'END'
+        assets/css/plugin-check-admin.css
+        assets/js/plugin-check-admin.js
+        includes/Admin/Admin_AJAX.php
+        includes/CLI/Plugin_Check_Command.php
+        includes/Checker/Abstract_Check_Runner.php
+        includes/Checker/CLI_Runner.php
+        templates/admin-page.php
+        tests/behat/features/plugin-check-remote.feature
+        tests/behat/features/plugin-check-severity.feature
+        tests/behat/features/plugin-check.feature
+        tests/phpunit/tests/Checker/AJAX_Runner_Tests.php
+        tests/phpunit/tests/Checker/CLI_Runner_Tests.php
+        END
+        git diff --name-only | sort | diff - "$RUNNER_TEMP/expected-files"
+        git diff --stat
+        git add -- $(cat "$RUNNER_TEMP/expected-files")
+        git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Explain unavailable runtime checks in Admin and WP-CLI' -m 'AI-assisted candidate implementation and regression tests; human review pending.'
+        candidate=$(git rev-parse HEAD)
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+        test -z "$(git status --porcelain)"
+        # Never overwrite an existing feature branch. A retry may reuse an identical tree.
+        existing=$(git ls-remote --heads origin "refs/heads/$FEATURE_BRANCH" | cut -f1)
+        if [ -n "$existing" ]; then
+          git fetch origin "refs/heads/$FEATURE_BRANCH"
+          test "$(git rev-parse "$existing^")" = "$BASE_SHA"
+          test "$(git rev-parse "$existing^{tree}")" = "$(git rev-parse HEAD^{tree})"
+          candidate=$existing
+        else
+          git push origin "$candidate:refs/heads/$FEATURE_BRANCH"
+        fi
+        test "$(git ls-remote --heads origin "refs/heads/$FEATURE_BRANCH" | cut -f1)" = "$candidate"
+        echo "sha=$candidate" >> "$GITHUB_OUTPUT"
+        echo "Verified clean candidate: $candidate"
+  phpunit:
+    name: PHPUnit PHP ${{ matrix.php }} WordPress ${{ matrix.wp }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - variant: candidate451
+          php: '8.3'
+          wp: latest
+        - variant: candidate451
+          php: '7.4'
+          wp: '6.3'
+    env:
+      WP_ENV_PHP_VERSION: ${{ matrix.php }}
+      WP_ENV_CORE: ${{ format('https://wordpress.org/wordpress-{0}.zip', matrix.wp) }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ needs.prepare.outputs.candidate }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify exact clean candidate
+      run: |-
+        test "$(git rev-parse HEAD)" = "${{ needs.prepare.outputs.candidate }}"
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+        git diff --stat "$BASE_SHA" HEAD
+        git diff --check "$BASE_SHA" HEAD
+    - uses: shivammathur/setup-php@v2
+      with:
+        php-version: ${{ matrix.php }}
+        coverage: none
+        tools: composer
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+    - run: composer install --prefer-dist --no-interaction --no-progress
+    - run: npm ci
+    - run: npm run wp-env:start:tests
+    - name: Focused runtime-notice regression
+      run: npm run test-php -- --filter test_runtime_notice_
+    - name: Full single-site PHPUnit
+      if: success() || failure()
+      run: npm run test-php
+    - name: Full multisite PHPUnit
+      if: success() || failure()
+      run: npm run test-php-multisite
+    - name: Stop isolated environment
+      if: always()
+      run: npm run wp-env:stop:tests
+    needs: prepare
+  standards:
+    name: 451 code standards
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ needs.prepare.outputs.candidate }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify exact clean candidate
+      run: |-
+        test "$(git rev-parse HEAD)" = "${{ needs.prepare.outputs.candidate }}"
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+        git diff --stat "$BASE_SHA" HEAD
+        git diff --check "$BASE_SHA" HEAD
+    - uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.3'
+        coverage: none
+        tools: composer
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+    - run: composer install --prefer-dist --no-interaction --no-progress
+    - run: npm ci
+    - name: PHP syntax
+      run: git diff --name-only "$BASE_SHA" HEAD -- "*.php" | xargs -r -I "{}" php -l "{}"
+    - name: WPCS
+      if: success() || failure()
+      run: composer lint
+    - name: PHPStan
+      if: success() || failure()
+      run: composer phpstan
+    - name: PHPMD
+      if: success() || failure()
+      run: composer phpmd
+    - name: JavaScript lint
+      if: success() || failure()
+      run: npm run lint-js
+    - name: Gherkin lint
+      if: success() || failure()
+      run: npm run lint-gherkin
+    needs: prepare
+  behat:
+    name: Behat PHP 8.3 WP latest (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        ports:
+        - 3306/tcp
+        options: --health-cmd "mysqladmin ping" --health-interval 10s --health-timeout 5s --health-retries 3 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=wp_cli_test --entrypoint sh mysql:8.0 -c "exec docker-entrypoint.sh mysqld --default-authentication-plugin=mysql_native_password"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - php: '8.3'
+          wordpress: latest
+          variant: candidate451
+          coverage: false
+    env:
+      WP_ENV_PHP_VERSION: ${{ matrix.php }}
+      WP_ENV_CORE: ${{ matrix.wordpress == 'trunk' && 'WordPress/WordPress' || format( 'https://wordpress.org/wordpress-{0}.zip', matrix.wordpress ) }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ needs.prepare.outputs.candidate }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify exact clean candidate
+      run: |-
+        test "$(git rev-parse HEAD)" = "${{ needs.prepare.outputs.candidate }}"
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+        git diff --stat "$BASE_SHA" HEAD
+        git diff --check "$BASE_SHA" HEAD
+    - name: Setup PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        extensions: mysql
+        tools: composer
+        php-version: ${{ matrix.php }}
+        coverage: ${{ matrix.coverage && 'xdebug' || 'none' }}
+        ini-values: pcov.directory=.,pcov.exclude=~(vendor|tests)~
+    - name: Install PHP dependencies
+      uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda
+      with:
+        composer-options: --prefer-dist
+    - name: Make Composer packages available globally
+      run: |
+        echo "${PWD}/vendor/bin" >> $GITHUB_PATH
+    - name: Start MySQL server
+      run: sudo systemctl start mysql
+    - name: Configure DB environment
+      run: |
+        echo "MYSQL_HOST=127.0.0.1" >> $GITHUB_ENV
+        echo "MYSQL_TCP_PORT=${{ job.services.mysql.ports['3306'] }}" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBROOTUSER=root" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBROOTPASS=root" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBNAME=wp_cli_test" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBUSER=wp_cli_test" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBPASS=password1" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBHOST=127.0.0.1:${{ job.services.mysql.ports['3306'] }}" >> $GITHUB_ENV
+    - name: Prepare test database
+      run: composer prepare-behat-tests
+    - name: Check Behat environment
+      run: composer behat
+      env:
+        WP_CLI_TEST_DEBUG_BEHAT_ENV: 1
+    - name: Full Behat suite (retain genuine failures)
+      env:
+        BEHAT_CODE_COVERAGE: ${{ matrix.coverage }}
+      run: composer behat
+    needs: prepare
+  browser:
+    name: Native Admin browser and CLI
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ needs.prepare.outputs.candidate }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify exact clean candidate
+      run: |-
+        test "$(git rev-parse HEAD)" = "${{ needs.prepare.outputs.candidate }}"
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+        git diff --stat "$BASE_SHA" HEAD
+        git diff --check "$BASE_SHA" HEAD
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
+        path: qa-input
+        persist-credentials: false
+        sparse-checkout: |-
+          issue607-candidate.patch
+          eligibility-browser.cjs
+          cli-451.sh
+        sparse-checkout-cone: false
+    - name: Prepare isolated browser fixture and harness (not contribution files)
+      run: |
+        set -euo pipefail
+        cp qa-input/issue607-candidate.patch qa-input/eligibility-browser.cjs qa-input/cli-451.sh "$RUNNER_TEMP/"
+        rm -rf qa-input
+        git apply --include='.wp-env.e2e.json' --include='tests/e2e/fixtures/*' --include='tests/e2e/package.json' --include='tests/e2e/package-lock.json' "$RUNNER_TEMP/issue607-candidate.patch"
+        cp "$RUNNER_TEMP/eligibility-browser.cjs" tests/e2e/
+        git diff --exit-code HEAD
+        test ! -f tests/e2e/admin-e2e.cjs
+    - uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.3'
+        coverage: none
+        tools: composer
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+    - name: Install dependencies
+      run: |-
+        composer install --no-dev --prefer-dist --no-interaction --no-progress
+        npm ci
+        npm ci --prefix tests/e2e
+        npm exec --prefix tests/e2e -- playwright install --with-deps chromium
+    - name: Start and verify native environment
+      run: |
+        npm run wp-env -- start --config=.wp-env.e2e.json
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin activate plugin-check pcp-e2e-fixture pcp-addon
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin deactivate inactive-fixture
+        for slug in plugin-check pcp-e2e-fixture pcp-addon; do
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin is-active "$slug"
+        done
+        # Canonicalize this disposable site's URL to the same origin as Chromium.
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update home http://localhost:9430
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update siteurl http://localhost:9430
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp eval 'if (home_url() !== "http://localhost:9430" || site_url() !== "http://localhost:9430") { exit(1); } echo home_url() . PHP_EOL;'
+        curl --fail --max-time 30 --output /dev/null http://localhost:9430/wp-login.php
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp --info
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin list
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp core version
+        npm run wp-env -- --config=.wp-env.e2e.json run cli wp db query 'SELECT VERSION() AS database_version'
+    - name: Runtime notice and keyboard checks
+      env:
+        PCP_WP_URL: http://localhost:9430
+        PCP_WP_USER: admin
+        PCP_WP_PASSWORD: password
+        PCP_QA_LOG: ${{ github.workspace }}/eligibility-results.json
+      run: node tests/e2e/eligibility-browser.cjs
+    - name: Native CLI structured output checks
+      if: success() || failure()
+      run: |
+        mkdir -p tests/e2e/qa-output
+        # strict-json is the plugin's documented machine-readable format.
+        # CLI_Runner recognizes the 'plugin check' command specifically in argv[1:2].
+        # Place the allowed global flag after the command and all arguments.
+        sed -e 's/--format=json/--format=strict-json/g' -e 's/wp --allow-root plugin check "\$@"/wp plugin check "\$@" --allow-root/' "$RUNNER_TEMP/cli-451.sh" > tests/e2e/qa-output/cli-451.sh
+        npm run wp-env -- --config=.wp-env.e2e.json run cli bash /var/www/html/wp-content/plugins/plugin-check/tests/e2e/qa-output/cli-451.sh
+
+        # Verify exact stderr, zero exit codes, and actual early-runtime findings.
+        python - <<'PYQA'
+        import json
+        from pathlib import Path
+        p=Path('tests/e2e/qa-output')
+        warnings={
+        'static':'',
+        'mixed':'Warning: Runtime checks cannot run in this WP-CLI invocation. Load Plugin Check before WordPress with --require=./wp-content/plugins/plugin-check/cli.php on a test site.',
+        'inactive':'Warning: Runtime checks cannot run because the selected plugin is inactive. Activate the plugin on a test site to run these checks.',
+        'early':''}
+        for name, warning in warnings.items():
+            assert (p / (name+'-exit.txt')).read_text().strip() == '0', name
+            assert (p / (name+'.txt')).read_text().strip() == warning, name
+            findings=json.loads((p / (name+'.json')).read_text())
+            assert isinstance(findings,list) and findings, name
+            codes={x['code'] for x in findings}
+            assert {'missing_direct_file_access_protection','WordPress.Security.EscapeOutput.OutputNotEscaped'} <= codes, name
+            if name == 'early':
+                assert {'EnqueuedScriptsScope','NonBlockingScripts.BlockingHeadScript'} <= codes, name
+            else:
+                assert not {'EnqueuedScriptsScope','NonBlockingScripts.BlockingHeadScript'} & codes, name
+            print(name, 'exit=0', len(findings), 'findings; expected stderr verified')
+        PYQA
+    - name: Save sanitized test evidence
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: 451-final-browser-cli
+        path: |-
+          eligibility-results.json
+          tests/e2e/qa-output/*.json
+          tests/e2e/qa-output/*.txt
+        if-no-files-found: error
+        retention-days: 7
+    - name: Stop disposable environment
+      if: always()
+      run: npm run wp-env -- stop --config=.wp-env.e2e.json
