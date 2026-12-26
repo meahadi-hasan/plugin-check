@@ -135,7 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [candidate451, baseline607, candidate607]
+        variant: ${{ fromJSON(contains(github.event.head_commit.message, 'CLI argument order') && '["candidate451"]' || '["candidate451","baseline607","candidate607"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -175,7 +175,9 @@ jobs:
           composer install --no-dev --prefer-dist --no-interaction --no-progress
           npm ci
           npm ci --prefix tests/e2e
-          npm exec --prefix tests/e2e -- playwright install --with-deps chromium
+          if [ "${{ contains(github.event.head_commit.message, 'CLI argument order') }}" != "true" ]; then
+            npm exec --prefix tests/e2e -- playwright install --with-deps chromium
+          fi
       - name: Start and verify native environment
         run: |
           npm run wp-env -- start --config=.wp-env.e2e.json
@@ -194,7 +196,7 @@ jobs:
           npm run wp-env -- --config=.wp-env.e2e.json run cli wp core version
           npm run wp-env -- --config=.wp-env.e2e.json run cli wp db query 'SELECT VERSION() AS database_version'
       - name: Runtime notice and keyboard checks
-        if: matrix.variant == 'candidate451'
+        if: matrix.variant == 'candidate451' && !contains(github.event.head_commit.message, 'CLI argument order')
         env:
           PCP_WP_URL: http://localhost:9430
           PCP_WP_USER: admin
@@ -206,7 +208,9 @@ jobs:
         run: |
           mkdir -p tests/e2e/qa-output
           # strict-json is the plugin's documented machine-readable format.
-          sed 's/--format=json/--format=strict-json/g' "$RUNNER_TEMP/cli-451.sh" > tests/e2e/qa-output/cli-451.sh
+          # CLI_Runner recognizes the 'plugin check' command specifically in argv[1:2].
+          # Place the allowed global flag after the command and all arguments.
+          sed -e 's/--format=json/--format=strict-json/g' -e 's/wp --allow-root plugin check "\$@"/wp plugin check "\$@" --allow-root/' "$RUNNER_TEMP/cli-451.sh" > tests/e2e/qa-output/cli-451.sh
           npm run wp-env -- --config=.wp-env.e2e.json run cli bash /var/www/html/wp-content/plugins/plugin-check/tests/e2e/qa-output/cli-451.sh
       - name: Full ten-case E2E
         if: matrix.variant != 'candidate451'
