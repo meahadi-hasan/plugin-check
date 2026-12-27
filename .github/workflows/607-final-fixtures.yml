@@ -1,0 +1,283 @@
+# Fork-only authorized final static QA. Do not include in upstream PR.
+name: 607 final static and fixture QA (fork only)
+on:
+  push:
+    branches: [qa/issue607-static-20261227]
+    paths: ['.github/workflows/607-final-fixtures.yml']
+permissions:
+  contents: read
+env:
+  BASE_SHA: 858834a216cf7a26d0775b949f4843f72a88f816
+  ORIGINAL_SHA: 3e993c14a08ea969daaf17b2b35ca5cdc1cb1453
+  FEATURE: feature/607-admin-static-e2e
+jobs:
+  prepare:
+    if: github.repository == 'meahadi-hasan/plugin-check'
+    name: Verify and append reviewed candidate correction
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.candidate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Apply exact reviewed correction; fast-forward only
+        id: candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse origin/trunk)" = "$BASE_SHA"
+          git checkout --detach "$ORIGINAL_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          cat > "$RUNNER_TEMP/correction.b64" <<'END'
+          ZGlmZiAtLWdpdCBhL3Rlc3RzL2UyZS9maXh0dXJlcy9pbmFjdGl2ZS1maXh0dXJlL2xvYWQucGhwIGIvdGVzdHMvZTJlL2Zp
+          eHR1cmVzL2luYWN0aXZlLWZpeHR1cmUvbG9hZC5waHAKaW5kZXggYjFlMGE5MS4uNTU1MWRmZiAxMDA2NDQKLS0tIGEvdGVz
+          dHMvZTJlL2ZpeHR1cmVzL2luYWN0aXZlLWZpeHR1cmUvbG9hZC5waHAKKysrIGIvdGVzdHMvZTJlL2ZpeHR1cmVzL2luYWN0
+          aXZlLWZpeHR1cmUvbG9hZC5waHAKQEAgLTExLDcgKzExLDExIEBACiAgKiBAcGFja2FnZSBpbmFjdGl2ZS1maXh0dXJlCiAg
+          Ki8KIAotLy8gSSBhbSBiYWQgKG1hcmtlciBmb3IgdGhlIGV4aXN0aW5nIEJlaGF0IGFkZC1vbiBmaXh0dXJlKS4KKy8qKgor
+          ICogSSBhbSBiYWQgKG1hcmtlciBmb3IgdGhlIGV4aXN0aW5nIEJlaGF0IGFkZC1vbiBmaXh0dXJlKS4KKyAqCisgKiBAcGFy
+          YW0gbWl4ZWQgJHZhbHVlIERlbGliZXJhdGVseSB1bmVzY2FwZWQgdGVzdCB2YWx1ZS4KKyAqLwogZnVuY3Rpb24gcGNwX2lu
+          YWN0aXZlX2ZpeHR1cmVfdW5lc2NhcGVkKCAkdmFsdWUgKSB7CiAJZWNobyAkdmFsdWU7IC8vIERlbGliZXJhdGUgc3RhdGlj
+          IGZpbmRpbmc7IG5ldmVyIGNhbGxlZC4KIH0KZGlmZiAtLWdpdCBhL3Rlc3RzL2UyZS9maXh0dXJlcy9wY3AtZTJlLWZpeHR1
+          cmUvcGNwLWUyZS1maXh0dXJlLnBocCBiL3Rlc3RzL2UyZS9maXh0dXJlcy9wY3AtZTJlLWZpeHR1cmUvcGNwLWUyZS1maXh0
+          dXJlLnBocAppbmRleCAwMDdmMzBkLi4xZThkOWZmIDEwMDY0NAotLS0gYS90ZXN0cy9lMmUvZml4dHVyZXMvcGNwLWUyZS1m
+          aXh0dXJlL3BjcC1lMmUtZml4dHVyZS5waHAKKysrIGIvdGVzdHMvZTJlL2ZpeHR1cmVzL3BjcC1lMmUtZml4dHVyZS9wY3At
+          ZTJlLWZpeHR1cmUucGhwCkBAIC0xMSw3ICsxMSwxMSBAQAogICogQHBhY2thZ2UgcGx1Z2luLWNoZWNrCiAgKi8KIAotLy8g
+          SSBhbSBiYWQgKG1hcmtlciBmb3IgdGhlIGV4aXN0aW5nIEJlaGF0IGFkZC1vbiBmaXh0dXJlKS4KKy8qKgorICogSSBhbSBi
+          YWQgKG1hcmtlciBmb3IgdGhlIGV4aXN0aW5nIEJlaGF0IGFkZC1vbiBmaXh0dXJlKS4KKyAqCisgKiBAcGFyYW0gbWl4ZWQg
+          JHZhbHVlIERlbGliZXJhdGVseSB1bmVzY2FwZWQgdGVzdCB2YWx1ZS4KKyAqLwogZnVuY3Rpb24gcGNwX2UyZV9maXh0dXJl
+          X3VuZXNjYXBlZCggJHZhbHVlICkgewogCWVjaG8gJHZhbHVlOyAvLyBEZWxpYmVyYXRlIGxhdGUtZXNjYXBpbmcgZmluZGlu
+          ZzsgbmV2ZXIgY2FsbGVkLgogfQo=
+          END
+          base64 -d "$RUNNER_TEMP/correction.b64" > "$RUNNER_TEMP/correction.patch"
+          echo "2c57105259868fc180f84d7fbe4769c44735f3db7756ec7014788058683441f5  $RUNNER_TEMP/correction.patch" | sha256sum -c -
+          git apply --check "$RUNNER_TEMP/correction.patch"
+          git apply --index "$RUNNER_TEMP/correction.patch"
+          git diff --cached --check
+          git diff --cached --stat
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Use standard PHPDoc for intentional E2E fixture findings' -m 'AI-assisted; human review pending. Preserve all seven cases and previous commit history.'
+          candidate=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$ORIGINAL_SHA"
+          cat > "$RUNNER_TEMP/expected-files" <<'END'
+          .distignore
+          .wp-env.e2e.json
+          tests/e2e/.gitignore
+          tests/e2e/README.md
+          tests/e2e/admin-e2e.cjs
+          tests/e2e/fixtures/inactive-fixture/load.php
+          tests/e2e/fixtures/pcp-e2e-fixture/pcp-e2e-fixture.php
+          tests/e2e/fixtures/pcp-e2e-fixture/readme.txt
+          tests/e2e/package-lock.json
+          tests/e2e/package.json
+          END
+          git diff --name-only "$BASE_SHA" HEAD | sort | diff - "$RUNNER_TEMP/expected-files"
+          git diff --check "$BASE_SHA" HEAD
+          git diff --stat "$BASE_SHA" HEAD
+          git diff --exit-code "$BASE_SHA" HEAD -- assets includes templates drop-ins runtime-content plugin.php cli.php
+          test -z "$(git status --porcelain)"
+          existing=$(git ls-remote --heads origin "refs/heads/$FEATURE" | cut -f1)
+          if [ "$existing" = "$ORIGINAL_SHA" ]; then
+            git push origin "$candidate:refs/heads/$FEATURE"
+          else
+            git fetch origin "refs/heads/$FEATURE"
+            test "$(git rev-parse "$existing^")" = "$ORIGINAL_SHA"
+            test "$(git rev-parse "$existing^{tree}")" = "$(git rev-parse "HEAD^{tree}")"
+            candidate=$existing
+          fi
+          test "$(git ls-remote --heads origin "refs/heads/$FEATURE" | cut -f1)" = "$candidate"
+          echo "sha=$candidate" >> "$GITHUB_OUTPUT"
+          echo "Verified final candidate: $candidate"
+  static:
+    name: Native static E2E – seven scenarios twice
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate and syntax
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ needs.prepare.outputs.candidate }}"
+          test "$(git rev-parse HEAD^)" = "$ORIGINAL_SHA"
+          git diff --check "$BASE_SHA" HEAD
+          git diff --stat "$BASE_SHA" HEAD
+          node --check tests/e2e/admin-e2e.cjs
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Validate fixture syntax
+        run: find tests/e2e/fixtures -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l
+      - name: Install locked dependencies
+        run: |
+          composer install --no-dev --prefer-dist --no-interaction --no-progress
+          npm ci
+          npm ci --prefix tests/e2e
+          npm exec --prefix tests/e2e -- playwright install --with-deps chromium
+      - name: Verify distribution exclusions without deployment
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/pcp-distribution"
+          mkdir -p "$out"
+          rsync -r --exclude-from=.distignore ./ "$out/"
+          test -f "$out/plugin.php"
+          test -f "$out/vendor/autoload.php"
+          test ! -e "$out/tests"
+          test ! -e "$out/.wp-env.e2e.json"
+          test ! -e "$out/.github"
+          test ! -e "$out/node_modules"
+          echo "Distribution exclusion simulation passed (no deploy or release)."
+      - name: Start isolated native environment
+        id: setup
+        run: |
+          set -euo pipefail
+          npm run wp-env -- start --config=.wp-env.e2e.json
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin activate plugin-check pcp-e2e-fixture pcp-addon
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin deactivate inactive-fixture
+          for slug in plugin-check pcp-e2e-fixture pcp-addon; do
+            npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin is-active "$slug"
+          done
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update home http://localhost:9430
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update siteurl http://localhost:9430
+          curl --fail --max-time 30 --output /dev/null http://localhost:9430/wp-login.php
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp --info
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp core version
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp db query 'SELECT VERSION() AS database_version'
+      - name: Full real static Admin suite
+        env:
+          PCP_WP_URL: http://localhost:9430
+          PCP_WP_USER: admin
+          PCP_WP_PASSWORD: password
+          PCP_E2E_LOG: ${{ github.workspace }}/e2e-first.json
+        run: npm test --prefix tests/e2e
+      - name: Repeat full suite; legacy filter cannot select a subset
+        if: always() && !cancelled() && steps.setup.outcome == 'success'
+        env:
+          PCP_WP_URL: http://localhost:9430
+          PCP_WP_USER: admin
+          PCP_WP_PASSWORD: password
+          PCP_E2E_CASE: invalid nonce
+          PCP_E2E_LOG: ${{ github.workspace }}/e2e-second.json
+        run: npm test --prefix tests/e2e
+      - name: Independently verify exact seven cases, cleanup, repeatability and export
+        if: always() && !cancelled() && steps.setup.outcome == 'success'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const names = [
+            'inactive plugin UI security scan',
+            'explicit add-on static check without runtime setup',
+            'inactive plugin add-on category UI',
+            'invalid nonce rejected',
+            'invalid check rejected',
+            'inactive target discovery omits runtime checks',
+            'repeat inactive UI scan after other cases'
+          ];
+          const a = fs.readFileSync('e2e-first.json');
+          const b = fs.readFileSync('e2e-second.json');
+          for (const bytes of [a, b]) {
+            const data = JSON.parse(bytes);
+            assert.deepEqual(data.cases.map(c => c.name), names);
+            assert.equal(data.passed, 7);
+            assert.equal(data.failed, 0);
+            assert.equal(data.fatal, undefined);
+            assert.ok(data.cases.every(c => c.pass === true && c.cleanup.success && c.cleanup.status === 200 && !c.cleanupError));
+            assert.equal(data.cases[0].export.matchedFinding, 'WordPress.Security.EscapeOutput.OutputNotEscaped');
+            assert.equal(data.cases[3].evidence[0].status, 403);
+            assert.equal(data.cases[4].evidence[0].status, 403);
+            for (const c of data.cases) {
+              for (const r of [...c.evidence, ...(c.firstScan?.evidence || []), c.cleanup]) {
+                assert.ok(!r.parseFailure && [200,403].includes(r.status));
+              }
+            }
+          }
+          assert.deepEqual(a, b);
+          console.log('Verified 7/7 + 7/7, identical structured results, cleanup and export.');
+          JS
+          sha256sum e2e-first.json e2e-second.json
+      - name: Save structured results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: issue607-final-fixture-static
+          path: |
+            e2e-first.json
+            e2e-second.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Destroy disposable native environment
+        if: always()
+        run: |
+          set -euo pipefail
+          npm run wp-env -- destroy --config=.wp-env.e2e.json --force
+          if curl --silent --max-time 5 --output /dev/null http://localhost:9430/wp-login.php; then
+            echo "Disposable test HTTP endpoint still reachable" >&2
+            exit 1
+          fi
+          echo "Disposable test HTTP endpoint is no longer reachable."
+  fixture-standards:
+    name: Final targeted fixture coding standards
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate and change scope
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ needs.prepare.outputs.candidate }}"
+          test "$(git rev-parse HEAD^)" = "$ORIGINAL_SHA"
+          test "$(git diff --name-only "$ORIGINAL_SHA" HEAD | wc -l)" -eq 2
+          test -z "$(git diff --name-only "$ORIGINAL_SHA" HEAD -- . ':!tests/e2e/fixtures/**')"
+          git diff --check "$BASE_SHA" HEAD
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - name: Fixture standard and intentional finding verification
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/fixture-report"
+          mkdir -p "$dir"
+          std=0
+          sec=0
+          vendor/bin/phpcs --standard=phpcs.xml.dist --report=summary --report-json="$dir/standard.json" tests/e2e/fixtures || std=$?
+          vendor/bin/phpcs --standard=WordPress --sniffs=WordPress.Security.EscapeOutput --report=summary --report-json="$dir/security.json" tests/e2e/fixtures || sec=$?
+          python - "$dir" "$std" "$sec" <<'PYCODE'
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          standard=json.loads((root/'standard.json').read_text())
+          security=json.loads((root/'security.json').read_text())
+          print('Repository fixture PHPCS:', standard['totals'])
+          assert int(sys.argv[2]) == 0 and standard['totals']['errors'] == 0 and standard['totals']['warnings'] == 0, standard
+          messages=[(pathlib.Path(path).name, msg['source']) for path, f in security['files'].items() for msg in f['messages']]
+          print('Targeted security findings:', messages)
+          expected=[('load.php','WordPress.Security.EscapeOutput.OutputNotEscaped'),('pcp-e2e-fixture.php','WordPress.Security.EscapeOutput.OutputNotEscaped')]
+          assert int(sys.argv[3]) in (1,2,3) and sorted(messages)==sorted(expected), security
+          print('Fixture coding standards passed; exactly two deliberate security findings preserved.')
+          PYCODE
+      - name: Save fixture reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: 607-final-fixture-phpcs
+          path: ${{ runner.temp }}/fixture-report/
+          if-no-files-found: warn
+          retention-days: 14
