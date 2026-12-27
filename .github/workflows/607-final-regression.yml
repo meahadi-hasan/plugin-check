@@ -1,0 +1,217 @@
+# Fork-only regression verification of the exact candidate; never include in upstream PR.
+name: 607 final regression QA (fork only)
+'on':
+  push:
+    branches:
+    - qa/issue607-static-20261227
+    paths:
+    - .github/workflows/607-final-regression.yml
+permissions:
+  contents: read
+env:
+  BASE_SHA: 858834a216cf7a26d0775b949f4843f72a88f816
+jobs:
+  phpunit:
+    name: Native PHPUnit single-site and multisite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WP_ENV_PHP_VERSION: '8.3'
+      WP_ENV_CORE: https://wordpress.org/wordpress-latest.zip
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: 3e993c14a08ea969daaf17b2b35ca5cdc1cb1453
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify exact clean candidate
+      run: |-
+        test "$(git rev-parse HEAD)" = "3e993c14a08ea969daaf17b2b35ca5cdc1cb1453"
+        git merge-base --is-ancestor "$BASE_SHA" HEAD
+        git diff --stat "$BASE_SHA" HEAD
+        git diff --check "$BASE_SHA" HEAD
+        test "$(git diff --name-only "$BASE_SHA" HEAD | wc -l)" -eq 10
+        test -z "$(git diff --name-only "$BASE_SHA" HEAD -- . ':!.distignore' ':!.wp-env.e2e.json' ':!tests/e2e/**')"
+    - uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.3'
+        coverage: none
+        tools: composer
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+    - run: composer install --prefer-dist --no-interaction --no-progress
+    - run: npm ci
+    - run: npm run wp-env:start:tests
+    - name: Full single-site PHPUnit
+      if: success() || failure()
+      run: npm run test-php
+    - name: Full multisite PHPUnit
+      if: success() || failure()
+      run: npm run test-php-multisite
+    - name: Stop isolated environment
+      if: always()
+      run: npm run wp-env:stop:tests
+  standards:
+    name: Repository and targeted E2E quality checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: 3e993c14a08ea969daaf17b2b35ca5cdc1cb1453
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify exact clean candidate
+      run: |-
+        test "$(git rev-parse HEAD)" = "3e993c14a08ea969daaf17b2b35ca5cdc1cb1453"
+        git merge-base --is-ancestor "$BASE_SHA" HEAD
+        git diff --stat "$BASE_SHA" HEAD
+        git diff --check "$BASE_SHA" HEAD
+        test "$(git diff --name-only "$BASE_SHA" HEAD | wc -l)" -eq 10
+        test -z "$(git diff --name-only "$BASE_SHA" HEAD -- . ':!.distignore' ':!.wp-env.e2e.json' ':!tests/e2e/**')"
+    - uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.3'
+        coverage: none
+        tools: composer
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+    - run: composer install --prefer-dist --no-interaction --no-progress
+    - run: npm ci
+    - name: PHP syntax
+      run: git diff --name-only "$BASE_SHA" HEAD -- "*.php" | xargs -r -I "{}" php -l "{}"
+    - name: WPCS
+      if: success() || failure()
+      run: composer lint
+    - name: PHPStan
+      if: success() || failure()
+      run: composer phpstan
+    - name: JavaScript lint
+      if: success() || failure()
+      run: npm run lint-js
+    - name: Gherkin lint
+      if: success() || failure()
+      run: npm run lint-gherkin
+    - name: Node syntax, JSON and locked dependency installation
+      if: success() || failure()
+      run: |-
+        node --check tests/e2e/admin-e2e.cjs
+        node - <<'NODE'
+        const fs = require('node:fs');
+        for (const name of ['.wp-env.e2e.json', 'tests/e2e/package.json', 'tests/e2e/package-lock.json']) JSON.parse(fs.readFileSync(name, 'utf8'));
+        const p = require('./tests/e2e/package.json');
+        const l = require('./tests/e2e/package-lock.json');
+        require('node:assert/strict').equal(l.packages[''].devDependencies.playwright, p.devDependencies.playwright);
+        require('node:assert/strict').equal(l.packages['node_modules/playwright'].version, p.devDependencies.playwright);
+        console.log('Valid JSON and exact Playwright lock.');
+        NODE
+        npm ci --prefix tests/e2e
+        node -e "require('node:assert/strict').equal(require('./tests/e2e/node_modules/playwright/package.json').version,require('./tests/e2e/package.json').devDependencies.playwright)"
+    - name: Targeted JavaScript static analysis (root lint excludes tests)
+      if: success() || failure()
+      run: |-
+        cat > .e2e-qa-eslint.cjs <<'JS'
+        module.exports = [{
+          files: ['tests/e2e/admin-e2e.cjs'],
+          languageOptions: { ecmaVersion: 2022, sourceType: 'commonjs', globals: { require: 'readonly', process: 'readonly', URL: 'readonly', URLSearchParams: 'readonly', Response: 'readonly', console: 'readonly', document: 'readonly', PLUGIN_CHECK: 'readonly' } },
+          rules: { 'no-undef': 'error', 'no-unused-vars': 'error', 'no-unreachable': 'error', 'no-dupe-keys': 'error', 'no-constant-condition': 'error', 'no-empty': ['error', { allowEmptyCatch: true }] }
+        }];
+        JS
+        node_modules/.bin/eslint --no-config-lookup --config .e2e-qa-eslint.cjs tests/e2e/admin-e2e.cjs
+        rm -f .e2e-qa-eslint.cjs
+    - name: Targeted PHPCS (intentional fixture findings separately classified)
+      if: success() || failure()
+      run: |-
+        mkdir -p "$RUNNER_TEMP/fixture-report"
+        rc=0
+        vendor/bin/phpcs --standard=phpcs.xml.dist --report=json -s tests/e2e/fixtures > "$RUNNER_TEMP/fixture-report/phpcs.json" || rc=$?
+        python - "$RUNNER_TEMP/fixture-report/phpcs.json" "$rc" <<'PYCODE'
+        import json, pathlib, sys
+        r=json.loads(pathlib.Path(sys.argv[1]).read_text())
+        assert len(r['files']) == 2, r
+        intentional = 'WordPress.Security.EscapeOutput.OutputNotEscaped'
+        seen=0
+        unexpected=[]
+        for path, result in r['files'].items():
+            for msg in result['messages']:
+                print(pathlib.Path(path).name, msg['line'], msg['source'], msg['message'])
+                if msg['source'] == intentional: seen += 1
+                else: unexpected.append(msg['source'])
+        assert int(sys.argv[2]) in (1,2,3), sys.argv[2]
+        assert seen==2, (seen, r)
+        assert not unexpected, unexpected
+        print('Two deliberate fixture findings; no other reported issues.')
+        PYCODE
+    - name: Preserve fixture PHPCS report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: 607-fixture-phpcs
+        path: ${{ runner.temp }}/fixture-report/phpcs.json
+        if-no-files-found: warn
+        retention-days: 14
+  behat:
+    name: Full Behat integration (PHP 8.3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        ports:
+        - 3306/tcp
+        options: --health-cmd "mysqladmin ping" --health-interval 10s --health-timeout 5s --health-retries 3 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=wp_cli_test
+          --entrypoint sh mysql:8.0 -c "exec docker-entrypoint.sh mysqld --default-authentication-plugin=mysql_native_password"
+    env:
+      WP_ENV_PHP_VERSION: '8.3'
+      WP_ENV_CORE: https://wordpress.org/wordpress-latest.zip
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: 3e993c14a08ea969daaf17b2b35ca5cdc1cb1453
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify exact clean candidate
+      run: |-
+        test "$(git rev-parse HEAD)" = "3e993c14a08ea969daaf17b2b35ca5cdc1cb1453"
+        git merge-base --is-ancestor "$BASE_SHA" HEAD
+        git diff --stat "$BASE_SHA" HEAD
+        git diff --check "$BASE_SHA" HEAD
+        test "$(git diff --name-only "$BASE_SHA" HEAD | wc -l)" -eq 10
+        test -z "$(git diff --name-only "$BASE_SHA" HEAD -- . ':!.distignore' ':!.wp-env.e2e.json' ':!tests/e2e/**')"
+    - name: Setup PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        extensions: mysql
+        tools: composer
+        php-version: '8.3'
+        coverage: none
+        ini-values: pcov.directory=.,pcov.exclude=~(vendor|tests)~
+    - name: Install PHP dependencies
+      uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda
+      with:
+        composer-options: --prefer-dist
+    - name: Make Composer packages available globally
+      run: |
+        echo "${PWD}/vendor/bin" >> $GITHUB_PATH
+    - name: Start MySQL server
+      run: sudo systemctl start mysql
+    - name: Configure DB environment
+      run: |
+        echo "MYSQL_HOST=127.0.0.1" >> $GITHUB_ENV
+        echo "MYSQL_TCP_PORT=${{ job.services.mysql.ports['3306'] }}" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBROOTUSER=root" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBROOTPASS=root" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBNAME=wp_cli_test" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBUSER=wp_cli_test" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBPASS=password1" >> $GITHUB_ENV
+        echo "WP_CLI_TEST_DBHOST=127.0.0.1:${{ job.services.mysql.ports['3306'] }}" >> $GITHUB_ENV
+    - name: Prepare test database
+      run: composer prepare-behat-tests
+    - name: Full Behat suite (retain genuine failures)
+      env:
+        BEHAT_CODE_COVERAGE: 'false'
+      run: composer behat
