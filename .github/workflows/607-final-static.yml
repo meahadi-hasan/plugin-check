@@ -1,0 +1,333 @@
+# Fork-only authorized final static QA. Do not include in upstream PR.
+name: 607 final static candidate QA (fork only)
+on:
+  push:
+    branches: [qa/issue607-static-20261227]
+    paths: ['.github/workflows/607-final-static.yml']
+permissions:
+  contents: read
+env:
+  BASE_SHA: 858834a216cf7a26d0775b949f4843f72a88f816
+  ORIGINAL_SHA: a69c30bc8f59367f3b04ffb0fad77a2453d9b6d1
+  FEATURE: feature/607-admin-static-e2e
+jobs:
+  prepare:
+    if: github.repository == 'meahadi-hasan/plugin-check'
+    name: Verify and append reviewed candidate correction
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.candidate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Apply exact reviewed correction; fast-forward only
+        id: candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse origin/trunk)" = "$BASE_SHA"
+          git checkout --detach "$ORIGINAL_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          cat > "$RUNNER_TEMP/correction.b64" <<'END'
+          ZGlmZiAtLWdpdCBhL3Rlc3RzL2UyZS9SRUFETUUubWQgYi90ZXN0cy9lMmUvUkVBRE1FLm1kCmluZGV4IDBkY2MzMDIuLmVi
+          OThhZjEgMTAwNjQ0Ci0tLSBhL3Rlc3RzL2UyZS9SRUFETUUubWQKKysrIGIvdGVzdHMvZTJlL1JFQURNRS5tZApAQCAtMTIs
+          NyArMTIsNyBAQCBVc2UgYSBkaXNwb3NhYmxlIG5hdGl2ZSBXb3JkUHJlc3Mgc2l0ZSBvbmx5LiBGcm9tIGEgZnVsbCBjaGVj
+          a291dCBuYW1lZCBgcGx1Z2luLQogMi4gSW5zdGFsbCBDaHJvbWl1bTogYG5wbSBleGVjIC0tcHJlZml4IHRlc3RzL2UyZSAt
+          LSBwbGF5d3JpZ2h0IGluc3RhbGwgY2hyb21pdW1gIChvbiBMaW51eCBDSSB1c2UgYC0td2l0aC1kZXBzYCkuCiAzLiBTdGFy
+          dCBgbnBtIHJ1biB3cC1lbnYgLS0gc3RhcnQgLS1jb25maWc9LndwLWVudi5lMmUuanNvbmAuCiA0LiBBY3RpdmF0ZSBQbHVn
+          aW4gQ2hlY2ssIGBwY3AtZTJlLWZpeHR1cmVgIGFuZCB0aGUgZXhpc3RpbmcgYHBjcC1hZGRvbmA7IGRlYWN0aXZhdGUgYGlu
+          YWN0aXZlLWZpeHR1cmVgLiBFbnN1cmUgdGhlIGRpc3Bvc2FibGUgc2l0ZSdzIGBob21lYCBhbmQgYHNpdGV1cmxgIG1hdGNo
+          IHRoZSBicm93c2VyIG9yaWdpbiAoZS5nLiBgaHR0cDovL2xvY2FsaG9zdDo5NDMwYCkuCi01LiBTZXQgYFBDUF9XUF9VUkxg
+          LCBgUENQX1dQX1VTRVJgIGFuZCBgUENQX1dQX1BBU1NXT1JEYCB0byB0aGUgZGlzcG9zYWJsZSBzaXRlJ3MgYWRtaW5pc3Ry
+          YXRvciBjcmVkZW50aWFscy4gUnVuIGBucG0gdGVzdCAtLXByZWZpeCB0ZXN0cy9lMmVgLiBUaGUgZGVmYXVsdCBgZTJlLXJl
+          c3VsdHMuanNvbmAgcmVwb3J0IGNvbnRhaW5zIG9ubHkgc3RydWN0dXJlZCB0ZXN0IGV2aWRlbmNlLCBub3QgY29va2llIG9y
+          IG5vbmNlIHZhbHVlcy4gQW4gb3B0aW9uYWwgYFBDUF9FMkVfTE9HYCBjYW4gc2V0IHRoZSBvdXRwdXQgcGF0aC4gYFBDUF9F
+          MkVfQ0FTRWAgY2FuIHNlbGVjdCBhIGNhc2UgYnkgbmFtZSBmb3IgZGlhZ25vc2lzOyBvbWl0IGl0IGZvciBhIGNvbXBsZXRl
+          IHJ1bi4KKzUuIFNldCBgUENQX1dQX1VSTGAsIGBQQ1BfV1BfVVNFUmAgYW5kIGBQQ1BfV1BfUEFTU1dPUkRgIHRvIHRoZSBk
+          aXNwb3NhYmxlIHNpdGUncyBhZG1pbmlzdHJhdG9yIGNyZWRlbnRpYWxzLiBSdW4gYG5wbSB0ZXN0IC0tcHJlZml4IHRlc3Rz
+          L2UyZWAuIFRoZSBkZWZhdWx0IGB0ZXN0cy9lMmUvZTJlLXJlc3VsdHMuanNvbmAgcmVwb3J0IGNvbnRhaW5zIG9ubHkgc3Ry
+          dWN0dXJlZCB0ZXN0IGV2aWRlbmNlLCBub3QgY29va2llIG9yIG5vbmNlIHZhbHVlcy4gQW4gb3B0aW9uYWwgYFBDUF9FMkVf
+          TE9HYCBjYW4gc2V0IHRoZSBvdXRwdXQgcGF0aC4gQWxsIHNldmVuIHNjZW5hcmlvcyBydW4gb24gZXZlcnkgaW52b2NhdGlv
+          bjsgcGFydGlhbCBjYXNlIGZpbHRlcmluZyBpcyBub3Qgc3VwcG9ydGVkLgogNi4gU3RvcCB0aGUgZW52aXJvbm1lbnQgdXNp
+          bmcgYG5wbSBydW4gd3AtZW52IC0tIHN0b3AgLS1jb25maWc9LndwLWVudi5lMmUuanNvbmAuIFVzZSBgZGVzdHJveWAgaW5z
+          dGVhZCBvZiBgc3RvcGAgaWYgeW91IHdhbnQgdG8gZGlzY2FyZCB0aGUgZGlzcG9zYWJsZSBkYXRhYmFzZS4KIAogVGhlIHN1
+          aXRlIHJlc3RyaWN0cyBicm93c2VyIHJlcXVlc3RzIGFuZCBBSkFYIGNhbGxzIHRvIHRoZSBjb25maWd1cmVkIGxvb3BiYWNr
+          IG9yaWdpbi4gSXQgZG9lcyBub3QgbW9jayBjaGVjayByZXN1bHRzLCBjaGFuZ2UgYXV0aGVudGljYXRpb24sIG9yIGluc3Rh
+          bGwgYSB0aGlyZC1wYXJ0eSBwbHVnaW4uIEEgbm9uemVybyBleGl0IGluZGljYXRlcyBmYWlsZWQgdmVyaWZpY2F0aW9uLiBU
+          ZXN0IGZpeHR1cmVzIGNvbnRhaW4gZGVsaWJlcmF0ZSBmaW5kaW5ncyBhbmQgbXVzdCBub3QgYmUgaW5zdGFsbGVkIG9uIHBy
+          b2R1Y3Rpb24gc2l0ZXMuCmRpZmYgLS1naXQgYS90ZXN0cy9lMmUvYWRtaW4tZTJlLmNqcyBiL3Rlc3RzL2UyZS9hZG1pbi1l
+          MmUuY2pzCmluZGV4IGJkMjYzZGQuLjBkYjUyMGQgMTAwNjQ0Ci0tLSBhL3Rlc3RzL2UyZS9hZG1pbi1lMmUuY2pzCisrKyBi
+          L3Rlc3RzL2UyZS9hZG1pbi1lMmUuY2pzCkBAIC01NCwxNCArNTQsMTMgQEAgZnVuY3Rpb24gZm9ybVJlY29yZCggZm9ybSwg
+          c3RhdHVzLCBkYXRhICkgewogCWNvbnN0IGFjdGlvbiA9IGZvcm0uZ2V0KCAnYWN0aW9uJyApOwogCWNvbnN0IGl0ZW0gPSB7
+          CiAJCWFjdGlvbiwgc3RhdHVzLCBzdWNjZXNzOiBkYXRhPy5zdWNjZXNzID09PSB0cnVlLAotCQlyZXNwb25zZVNoYXBlOiBk
+          YXRhID09PSBudWxsID8gIm51bGwiIDogdHlwZW9mIGRhdGEsCi0JCXByaW1pdGl2ZVJlc3BvbnNlOiB0eXBlb2YgZGF0YSA9
+          PT0gIm51bWJlciIgfHwgdHlwZW9mIGRhdGEgPT09ICJib29sZWFuIiA/IGRhdGEgOiB1bmRlZmluZWQsCisJCXJlc3BvbnNl
+          U2hhcGU6IGRhdGEgPT09IG51bGwgPyAnbnVsbCcgOiB0eXBlb2YgZGF0YSwKKwkJcHJpbWl0aXZlUmVzcG9uc2U6IHR5cGVv
+          ZiBkYXRhID09PSAnbnVtYmVyJyB8fCB0eXBlb2YgZGF0YSA9PT0gJ2Jvb2xlYW4nID8gZGF0YSA6IHVuZGVmaW5lZCwKIAkJ
+          bm9uY2VQcmVzZW50OiBCb29sZWFuKCBmb3JtLmdldCggJ25vbmNlJyApICksCiAJCXBsdWdpbjogZm9ybS5nZXQoICdwbHVn
+          aW4nICksIGNoZWNrczogZm9ybS5nZXRBbGwoICdjaGVja3NbXScgKSwKIAkJY2F0ZWdvcmllczogZm9ybS5nZXRBbGwoICdj
+          YXRlZ29yaWVzW10nICksIHR5cGVzOiBmb3JtLmdldEFsbCggJ3R5cGVzW10nICksCiAJCW9wdGlvbnM6IE9iamVjdC5mcm9t
+          RW50cmllcyggT2JqZWN0LmtleXMoIG9wdHMgKS5tYXAoICgga2V5ICkgPT4gWyBrZXksIGZvcm0uZ2V0KCBrZXkgKSBdICkg
+          KSwKLQkJbWVzc2FnZTogZGF0YT8uZGF0YT8ubWVzc2FnZSwKLQkJZXJyb3JEZXRhaWxzOiBBcnJheS5pc0FycmF5KCBkYXRh
+          Py5kYXRhICkgPyBkYXRhLmRhdGEubWFwKCAoIGVudHJ5ICkgPT4gKCB7IGNvZGU6IGVudHJ5LmNvZGUsIG1lc3NhZ2U6IGVu
+          dHJ5Lm1lc3NhZ2UgfSApICkgOiB1bmRlZmluZWQsCisJCWVycm9yRGV0YWlsczogQXJyYXkuaXNBcnJheSggZGF0YT8uZGF0
+          YSApID8gZGF0YS5kYXRhLm1hcCggKCBlbnRyeSApID0+ICggeyBjb2RlOiBlbnRyeS5jb2RlIH0gKSApIDogdW5kZWZpbmVk
+          LAogCQlzY2hlZHVsZWQ6IGRhdGE/LmRhdGE/LmNoZWNrcywKIAkJcmVzcG9uc2VLZXlzOiBkYXRhPy5kYXRhICYmIE9iamVj
+          dC5rZXlzKCBkYXRhLmRhdGEgKSwKIAl9OwpAQCAtODAsMTMgKzc5LDE4IEBAIGFzeW5jIGZ1bmN0aW9uIG1haW4oKSB7CiAJ
+          YXdhaXQgcGFnZS5yb3V0ZSggJyoqLyonLCAoIHJvdXRlICkgPT4gbmV3IFVSTCggcm91dGUucmVxdWVzdCgpLnVybCgpICku
+          b3JpZ2luID09PSBiYXNlLm9yaWdpbiA/IHJvdXRlLmNvbnRpbnVlKCkgOiByb3V0ZS5hYm9ydCgpICk7CiAJcGFnZS5zZXRE
+          ZWZhdWx0VGltZW91dCggMzAwMDAgKTsKIAl0cnkgewotCQlhd2FpdCBwYWdlLmdvdG8oIG5ldyBVUkwoICcvd3AtbG9naW4u
+          cGhwJywgYmFzZSApLmhyZWYgKTsKLQkJYXdhaXQgcGFnZS5sb2NhdG9yKCAnI3VzZXJfbG9naW4nICkuZmlsbCggcHJvY2Vz
+          cy5lbnYuUENQX1dQX1VTRVIgKTsKLQkJYXdhaXQgcGFnZS5sb2NhdG9yKCAnI3VzZXJfcGFzcycgKS5maWxsKCBwcm9jZXNz
+          LmVudi5QQ1BfV1BfUEFTU1dPUkQgKTsKLQkJYXdhaXQgUHJvbWlzZS5hbGwoIFsKLQkJCXBhZ2Uud2FpdEZvclVSTCggKCB1
+          cmwgKSA9PiB1cmwub3JpZ2luID09PSBiYXNlLm9yaWdpbiAmJiB1cmwucGF0aG5hbWUuaW5jbHVkZXMoICcvd3AtYWRtaW4v
+          JyApICksCi0JCQlwYWdlLmxvY2F0b3IoICcjd3Atc3VibWl0JyApLmNsaWNrKCksCi0JCV0gKTsKKwkJdHJ5IHsKKwkJCWF3
+          YWl0IHBhZ2UuZ290byggbmV3IFVSTCggJy93cC1sb2dpbi5waHAnLCBiYXNlICkuaHJlZiApOworCQkJYXdhaXQgcGFnZS5s
+          b2NhdG9yKCAnI3VzZXJfbG9naW4nICkuZmlsbCggcHJvY2Vzcy5lbnYuUENQX1dQX1VTRVIgKTsKKwkJCWF3YWl0IHBhZ2Uu
+          bG9jYXRvciggJyN1c2VyX3Bhc3MnICkuZmlsbCggcHJvY2Vzcy5lbnYuUENQX1dQX1BBU1NXT1JEICk7CisJCQlhd2FpdCBQ
+          cm9taXNlLmFsbCggWworCQkJCXBhZ2Uud2FpdEZvclVSTCggKCB1cmwgKSA9PiB1cmwub3JpZ2luID09PSBiYXNlLm9yaWdp
+          biAmJiB1cmwucGF0aG5hbWUuaW5jbHVkZXMoICcvd3AtYWRtaW4vJyApICksCisJCQkJcGFnZS5sb2NhdG9yKCAnI3dwLXN1
+          Ym1pdCcgKS5jbGljaygpLAorCQkJXSApOworCQl9IGNhdGNoIHsKKwkJCS8vIERvIG5vdCBpbmNsdWRlIFBsYXl3cmlnaHQn
+          cyBjcmVkZW50aWFsLWVudHJ5IGNhbGwgbG9nIGluIHRoZSByZXBvcnQuCisJCQl0aHJvdyBuZXcgRXJyb3IoICdDb3VsZCBu
+          b3Qgc2lnbiBpbiB0byB0aGUgZGlzcG9zYWJsZSBXb3JkUHJlc3Mgc2l0ZS4nICk7CisJCX0KIAkJY29uc3QgYWRtaW4gPSBu
+          ZXcgVVJMKCAnL3dwLWFkbWluL3Rvb2xzLnBocD9wYWdlPXBsdWdpbi1jaGVjaycsIGJhc2UgKS5ocmVmOwogCQlhd2FpdCBw
+          YWdlLmdvdG8oIGFkbWluICk7CiAJCWNvbnN0IHNlbGVjdCA9IHBhZ2UubG9jYXRvciggJyNwbHVnaW4tY2hlY2tfX3BsdWdp
+          bnMtZHJvcGRvd24nICk7CkBAIC0xMjEsMTQgKzEyNSwxMiBAQCBhc3luYyBmdW5jdGlvbiBtYWluKCkgewogCQkJfSApOwog
+          CQkJbGV0IGRhdGE7CiAJCQlsZXQgcGFyc2VGYWlsdXJlOwotCQkJdHJ5IHsgZGF0YSA9IGF3YWl0IHJlc3BvbnNlLmpzb24o
+          KTsgfSBjYXRjaCB7CisJCQl0cnkgeworCQkJCWRhdGEgPSBhd2FpdCByZXNwb25zZS5qc29uKCk7CisJCQl9IGNhdGNoIHsK
+          KwkJCQkvLyBNYWxmb3JtZWQgcmVzcG9uc2VzIG11c3Qgbm90IHNhdGlzZnkgZXZlbiBuZWdhdGl2ZSB0ZXN0IGFzc2VydGlv
+          bnMuCiAJCQkJY29uc3QgYm9keSA9IGF3YWl0IHJlc3BvbnNlLnRleHQoKTsKLQkJCQljb25zdCBpID0gYm9keS5sYXN0SW5k
+          ZXhPZiggJ3sic3VjY2VzcyI6ZmFsc2UnICk7Ci0JCQkJaWYgKCBpID49IDAgKSB7Ci0JCQkJCXRyeSB7IGRhdGEgPSBKU09O
+          LnBhcnNlKCBib2R5LnNsaWNlKCBpICkgKTsgfSBjYXRjaCB7fQotCQkJCX0KLQkJCQlwYXJzZUZhaWx1cmUgPSB7IGxlbmd0
+          aDogYm9keS5sZW5ndGgsIGNvbnRhaW5zSHRtbDogLzxbXj5dKz4vLnRlc3QoIGJvZHkgKSwgY29udGFpbnNKc29uRXJyb3I6
+          IGkgPj0gMCwKLQkJCQkJa25vd25NZXNzYWdlczogWyAnRXJyb3IgZXN0YWJsaXNoaW5nIGEgZGF0YWJhc2UgY29ubmVjdGlv
+          bicsICdJbnRlcm5hbCBTZXJ2ZXIgRXJyb3InLCAnVGhlcmUgaGFzIGJlZW4gYSBjcml0aWNhbCBlcnJvciBvbiB0aGlzIHdl
+          YnNpdGUnLCAnRmF0YWwgZXJyb3InLCAnZGF0YWJhc2UgaXMgbG9ja2VkJywgJ1dvcmRQcmVzcyBkYXRhYmFzZSBlcnJvcics
+          ICdObyBzdWNoIHRhYmxlJywgJ0Vycm9yIHNlbGVjdGluZyBkYXRhYmFzZScgXS5maWx0ZXIoICggbWVzc2FnZSApID0+IGJv
+          ZHkudG9Mb3dlckNhc2UoKS5pbmNsdWRlcyggbWVzc2FnZS50b0xvd2VyQ2FzZSgpICkgKSB9OworCQkJCXBhcnNlRmFpbHVy
+          ZSA9IHsgbGVuZ3RoOiBib2R5Lmxlbmd0aCwgY29udGFpbnNIdG1sOiAvPFtePl0rPi8udGVzdCggYm9keSApIH07CiAJCQl9
+          CiAJCQljb25zdCByZWNvcmQgPSBmb3JtUmVjb3JkKCBmb3JtLCByZXNwb25zZS5zdGF0dXMoKSwgZGF0YSApOwogCQkJaWYg
+          KCBwYXJzZUZhaWx1cmUgKSByZWNvcmQucGFyc2VGYWlsdXJlID0gcGFyc2VGYWlsdXJlOwpAQCAtMTQwLDcgKzE0Miw2IEBA
+          IGFzeW5jIGZ1bmN0aW9uIG1haW4oKSB7CiAJCQlyZXR1cm4gcjsKIAkJfQogCQlhc3luYyBmdW5jdGlvbiBydW5DYXNlKCBu
+          YW1lLCBmbiApIHsKLQkJCWlmICggcHJvY2Vzcy5lbnYuUENQX0UyRV9DQVNFICYmICEgbmFtZS5pbmNsdWRlcyggcHJvY2Vz
+          cy5lbnYuUENQX0UyRV9DQVNFICkgKSByZXR1cm47CiAJCQljb25zdCBpdGVtID0geyBuYW1lLCBwYXNzOiBmYWxzZSwgZXZp
+          ZGVuY2U6IFtdIH07CiAJCQlyZXBvcnQuY2FzZXMucHVzaCggaXRlbSApOwogCQkJdHJ5IHsKQEAgLTE2MCw3ICsxNjEsNyBA
+          QCBhc3luYyBmdW5jdGlvbiBtYWluKCkgewogCQkJaWYgKCByZWxvYWQgKSBhd2FpdCBwYWdlLmdvdG8oIGFkbWluICk7CiAJ
+          CQlhd2FpdCBzZWxlY3Quc2VsZWN0T3B0aW9uKCBwbHVnaW4gKTsKIAkJCWZvciAoIGNvbnN0IGJveCBvZiBhd2FpdCBjYXRl
+          Z29yeUJveGVzLmFsbCgpICkgewotCQkJCWF3YWl0IGJveC5zZXRDaGVja2VkKCBjYXRlZ29yaWVzID09PSAnYWxsJyB8fCBj
+          YXRlZ29yaWVzLmluY2x1ZGVzKCBhd2FpdCBib3guZ2V0QXR0cmlidXRlKCAndmFsdWUnICkgKSApOworCQkJCWF3YWl0IGJv
+          eC5zZXRDaGVja2VkKCBjYXRlZ29yaWVzLmluY2x1ZGVzKCBhd2FpdCBib3guZ2V0QXR0cmlidXRlKCAndmFsdWUnICkgKSAp
+          OwogCQkJfQogCQkJZm9yICggY29uc3QgYm94IG9mIGF3YWl0IHBhZ2UubG9jYXRvciggJ2lucHV0W25hbWU9dHlwZXNdJyAp
+          LmFsbCgpICkgYXdhaXQgYm94LmNoZWNrKCk7CiAJCQlmb3IgKCBjb25zdCBvcHRpb24gb2YgT2JqZWN0LmtleXMoIG9wdHMg
+          KSApIHsKQEAgLTE4OCw2ICsxODksOCBAQCBhc3luYyBmdW5jdGlvbiBtYWluKCkgewogCQkJc2F2ZSgpOwogCQkJYXNzZXJ0
+          Lm9rKCBmb3Jtcy5sZW5ndGggPj0gNCwgJ0Rpc2NvdmVyeS9zZXR1cC9zY2FuL2NsZWFudXAgZXhwZWN0ZWQuJyApOwogCQkJ
+          Zm9ybXMuZm9yRWFjaCggcmVxdWlyZVN1Y2Nlc3MgKTsKKwkJCWFzc2VydC5vayggZm9ybXMuc2xpY2UoIDAsIC0xICkuZXZl
+          cnkoICggciApID0+IHIucGx1Z2luID09PSBwbHVnaW4gKSwgJ0NoZWNrcyBtdXN0IHRhcmdldCB0aGUgc2VsZWN0ZWQgcGx1
+          Z2luLicgKTsKKwkJCWFzc2VydC5kZWVwRXF1YWwoIGZvcm1zWyAwIF0uY2F0ZWdvcmllcy5zbGljZSgpLnNvcnQoKSwgY2F0
+          ZWdvcmllcy5zbGljZSgpLnNvcnQoKSApOwogCQkJYXNzZXJ0LmRlZXBFcXVhbCggWyBmb3Jtc1sgMCBdLmFjdGlvbiwgZm9y
+          bXNbIDEgXS5hY3Rpb24sIGZvcm1zLmF0KCAtMSApLmFjdGlvbiBdLCBbIGFjdGlvbnMuZ2V0LCBhY3Rpb25zLnNldHVwLCBh
+          Y3Rpb25zLmNsZWFudXAgXSApOwogCQkJY29uc3Qgc2NoZWR1bGVkID0gZm9ybXNbIDAgXS5zY2hlZHVsZWQ7CiAJCQlhc3Nl
+          cnQub2soIHNjaGVkdWxlZD8ubGVuZ3RoICYmIG5ldyBTZXQoIHNjaGVkdWxlZCApLnNpemUgPT09IHNjaGVkdWxlZC5sZW5n
+          dGggKTsKQEAgLTI2MCw3ICsyNjMsNyBAQCBhc3luYyBmdW5jdGlvbiBtYWluKCkgewogCX0KIAlyZXBvcnQucGFzc2VkID0g
+          cmVwb3J0LmNhc2VzLmZpbHRlciggKCB4ICkgPT4geC5wYXNzICkubGVuZ3RoOwogCXJlcG9ydC5mYWlsZWQgPSByZXBvcnQu
+          Y2FzZXMubGVuZ3RoIC0gcmVwb3J0LnBhc3NlZDsKLQlhc3NlcnQub2soIHJlcG9ydC5jYXNlcy5sZW5ndGggPiAwLCAnTm8g
+          RTJFIGNhc2VzIG1hdGNoZWQuJyApOworCWFzc2VydC5lcXVhbCggcmVwb3J0LmNhc2VzLmxlbmd0aCwgNywgJ0FsbCBzZXZl
+          biBFMkUgY2FzZXMgbXVzdCBleGVjdXRlLicgKTsKIAlzYXZlKCk7CiAJaWYgKCByZXBvcnQuZmFpbGVkICkgcHJvY2Vzcy5l
+          eGl0Q29kZSA9IDE7CiB9CmRpZmYgLS1naXQgYS90ZXN0cy9lMmUvZml4dHVyZXMvcGNwLWUyZS1maXh0dXJlL2ZpeHR1cmUu
+          anMgYi90ZXN0cy9lMmUvZml4dHVyZXMvcGNwLWUyZS1maXh0dXJlL2ZpeHR1cmUuanMKZGVsZXRlZCBmaWxlIG1vZGUgMTAw
+          NjQ0CmluZGV4IGQ5YzgxMjUuLjAwMDAwMDAKLS0tIGEvdGVzdHMvZTJlL2ZpeHR1cmVzL3BjcC1lMmUtZml4dHVyZS9maXh0
+          dXJlLmpzCisrKyAvZGV2L251bGwKQEAgLTEgKzAsMCBAQAotLy8gSW50ZW50aW9uYWxseSBlbXB0eSBmaXh0dXJlIHNjcmlw
+          dC4KZGlmZiAtLWdpdCBhL3Rlc3RzL2UyZS9maXh0dXJlcy9wY3AtZTJlLWZpeHR1cmUvcGNwLWUyZS1maXh0dXJlLnBocCBi
+          L3Rlc3RzL2UyZS9maXh0dXJlcy9wY3AtZTJlLWZpeHR1cmUvcGNwLWUyZS1maXh0dXJlLnBocAppbmRleCAyMDg4YTRjLi4w
+          MDdmMzBkIDEwMDY0NAotLS0gYS90ZXN0cy9lMmUvZml4dHVyZXMvcGNwLWUyZS1maXh0dXJlL3BjcC1lMmUtZml4dHVyZS5w
+          aHAKKysrIGIvdGVzdHMvZTJlL2ZpeHR1cmVzL3BjcC1lMmUtZml4dHVyZS9wY3AtZTJlLWZpeHR1cmUucGhwCkBAIC0xNSwx
+          MCArMTUsMyBAQAogZnVuY3Rpb24gcGNwX2UyZV9maXh0dXJlX3VuZXNjYXBlZCggJHZhbHVlICkgewogCWVjaG8gJHZhbHVl
+          OyAvLyBEZWxpYmVyYXRlIGxhdGUtZXNjYXBpbmcgZmluZGluZzsgbmV2ZXIgY2FsbGVkLgogfQotCi1hZGRfYWN0aW9uKAot
+          CSd3cF9lbnF1ZXVlX3NjcmlwdHMnLAotCXN0YXRpYyBmdW5jdGlvbiAoKSB7Ci0JCXdwX2VucXVldWVfc2NyaXB0KCAncGNw
+          LWUyZS1maXh0dXJlJywgcGx1Z2luc191cmwoICdmaXh0dXJlLmpzJywgX19GSUxFX18gKSwgYXJyYXkoKSwgJzEuMC4wJywg
+          ZmFsc2UgKTsKLQl9Ci0pOwpkaWZmIC0tZ2l0IGEvdGVzdHMvZTJlL2ZpeHR1cmVzL3BjcC1lMmUtZml4dHVyZS9yZWFkbWUu
+          dHh0IGIvdGVzdHMvZTJlL2ZpeHR1cmVzL3BjcC1lMmUtZml4dHVyZS9yZWFkbWUudHh0CmluZGV4IGE4ODA2ZDIuLmQyMTRi
+          M2IgMTAwNjQ0Ci0tLSBhL3Rlc3RzL2UyZS9maXh0dXJlcy9wY3AtZTJlLWZpeHR1cmUvcmVhZG1lLnR4dAorKysgYi90ZXN0
+          cy9lMmUvZml4dHVyZXMvcGNwLWUyZS1maXh0dXJlL3JlYWRtZS50eHQKQEAgLTEsNSArMSw0IEBACiA9PT0gUENQIEFkbWlu
+          IEUyRSBGaXh0dXJlID09PQotQ29udHJpYnV0b3JzOiB3b3JkcHJlc3Nkb3RvcmcKIFJlcXVpcmVzIGF0IGxlYXN0OiA2LjMK
+          IFRlc3RlZCB1cCB0bzogNy4yCiBSZXF1aXJlcyBQSFA6IDcuNAo=
+          END
+          base64 -d "$RUNNER_TEMP/correction.b64" > "$RUNNER_TEMP/correction.patch"
+          echo "bc60fb12e0d74a1b95d0943dfcd3723618355ad034ed8d8946465b38b8f6c376  $RUNNER_TEMP/correction.patch" | sha256sum -c -
+          git apply --check "$RUNNER_TEMP/correction.patch"
+          git apply --index "$RUNNER_TEMP/correction.patch"
+          git diff --cached --check
+          git diff --cached --stat
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Tighten static E2E assertions and remove unused runtime fixture asset' -m 'AI-assisted; human review pending. Preserve all seven cases and previous commit history.'
+          candidate=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "$ORIGINAL_SHA"
+          cat > "$RUNNER_TEMP/expected-files" <<'END'
+          .distignore
+          .wp-env.e2e.json
+          tests/e2e/.gitignore
+          tests/e2e/README.md
+          tests/e2e/admin-e2e.cjs
+          tests/e2e/fixtures/inactive-fixture/load.php
+          tests/e2e/fixtures/pcp-e2e-fixture/pcp-e2e-fixture.php
+          tests/e2e/fixtures/pcp-e2e-fixture/readme.txt
+          tests/e2e/package-lock.json
+          tests/e2e/package.json
+          END
+          git diff --name-only "$BASE_SHA" HEAD | sort | diff - "$RUNNER_TEMP/expected-files"
+          git diff --check "$BASE_SHA" HEAD
+          git diff --stat "$BASE_SHA" HEAD
+          git diff --exit-code "$BASE_SHA" HEAD -- assets includes templates drop-ins runtime-content plugin.php cli.php
+          test -z "$(git status --porcelain)"
+          existing=$(git ls-remote --heads origin "refs/heads/$FEATURE" | cut -f1)
+          if [ "$existing" = "$ORIGINAL_SHA" ]; then
+            git push origin "$candidate:refs/heads/$FEATURE"
+          else
+            git fetch origin "refs/heads/$FEATURE"
+            test "$(git rev-parse "$existing^")" = "$ORIGINAL_SHA"
+            test "$(git rev-parse "$existing^{tree}")" = "$(git rev-parse "HEAD^{tree}")"
+            candidate=$existing
+          fi
+          test "$(git ls-remote --heads origin "refs/heads/$FEATURE" | cut -f1)" = "$candidate"
+          echo "sha=$candidate" >> "$GITHUB_OUTPUT"
+          echo "Verified final candidate: $candidate"
+  static:
+    name: Native static E2E – seven scenarios twice
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate and syntax
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ needs.prepare.outputs.candidate }}"
+          test "$(git rev-parse HEAD^)" = "$ORIGINAL_SHA"
+          git diff --check "$BASE_SHA" HEAD
+          git diff --stat "$BASE_SHA" HEAD
+          node --check tests/e2e/admin-e2e.cjs
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Validate fixture syntax
+        run: find tests/e2e/fixtures -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l
+      - name: Install locked dependencies
+        run: |
+          composer install --no-dev --prefer-dist --no-interaction --no-progress
+          npm ci
+          npm ci --prefix tests/e2e
+          npm exec --prefix tests/e2e -- playwright install --with-deps chromium
+      - name: Verify distribution exclusions without deployment
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/pcp-distribution"
+          mkdir -p "$out"
+          rsync -r --exclude-from=.distignore ./ "$out/"
+          test -f "$out/plugin.php"
+          test -f "$out/vendor/autoload.php"
+          test ! -e "$out/tests"
+          test ! -e "$out/.wp-env.e2e.json"
+          test ! -e "$out/.github"
+          test ! -e "$out/node_modules"
+          echo "Distribution exclusion simulation passed (no deploy or release)."
+      - name: Start isolated native environment
+        id: setup
+        run: |
+          set -euo pipefail
+          npm run wp-env -- start --config=.wp-env.e2e.json
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin activate plugin-check pcp-e2e-fixture pcp-addon
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin deactivate inactive-fixture
+          for slug in plugin-check pcp-e2e-fixture pcp-addon; do
+            npm run wp-env -- --config=.wp-env.e2e.json run cli wp plugin is-active "$slug"
+          done
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update home http://localhost:9430
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp option update siteurl http://localhost:9430
+          curl --fail --max-time 30 --output /dev/null http://localhost:9430/wp-login.php
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp --info
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp core version
+          npm run wp-env -- --config=.wp-env.e2e.json run cli wp db query 'SELECT VERSION() AS database_version'
+      - name: Full real static Admin suite
+        env:
+          PCP_WP_URL: http://localhost:9430
+          PCP_WP_USER: admin
+          PCP_WP_PASSWORD: password
+          PCP_E2E_LOG: ${{ github.workspace }}/e2e-first.json
+        run: npm test --prefix tests/e2e
+      - name: Repeat full suite; legacy filter cannot select a subset
+        if: always() && !cancelled() && steps.setup.outcome == 'success'
+        env:
+          PCP_WP_URL: http://localhost:9430
+          PCP_WP_USER: admin
+          PCP_WP_PASSWORD: password
+          PCP_E2E_CASE: invalid nonce
+          PCP_E2E_LOG: ${{ github.workspace }}/e2e-second.json
+        run: npm test --prefix tests/e2e
+      - name: Independently verify exact seven cases, cleanup, repeatability and export
+        if: always() && !cancelled() && steps.setup.outcome == 'success'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const names = [
+            'inactive plugin UI security scan',
+            'explicit add-on static check without runtime setup',
+            'inactive plugin add-on category UI',
+            'invalid nonce rejected',
+            'invalid check rejected',
+            'inactive target discovery omits runtime checks',
+            'repeat inactive UI scan after other cases'
+          ];
+          const a = fs.readFileSync('e2e-first.json');
+          const b = fs.readFileSync('e2e-second.json');
+          for (const bytes of [a, b]) {
+            const data = JSON.parse(bytes);
+            assert.deepEqual(data.cases.map(c => c.name), names);
+            assert.equal(data.passed, 7);
+            assert.equal(data.failed, 0);
+            assert.equal(data.fatal, undefined);
+            assert.ok(data.cases.every(c => c.pass === true && c.cleanup.success && c.cleanup.status === 200 && !c.cleanupError));
+            assert.equal(data.cases[0].export.matchedFinding, 'WordPress.Security.EscapeOutput.OutputNotEscaped');
+            assert.equal(data.cases[3].evidence[0].status, 403);
+            assert.equal(data.cases[4].evidence[0].status, 403);
+            for (const c of data.cases) {
+              for (const r of [...c.evidence, ...(c.firstScan?.evidence || []), c.cleanup]) {
+                assert.ok(!r.parseFailure && [200,403].includes(r.status));
+              }
+            }
+          }
+          assert.deepEqual(a, b);
+          console.log('Verified 7/7 + 7/7, identical structured results, cleanup and export.');
+          JS
+          sha256sum e2e-first.json e2e-second.json
+      - name: Save structured results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: issue607-final-static
+          path: |
+            e2e-first.json
+            e2e-second.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Destroy disposable native environment
+        if: always()
+        run: |
+          set -euo pipefail
+          npm run wp-env -- destroy --config=.wp-env.e2e.json --force
+          if curl --silent --max-time 5 --output /dev/null http://localhost:9430/wp-login.php; then
+            echo "Disposable test HTTP endpoint still reachable" >&2
+            exit 1
+          fi
+          echo "Disposable test HTTP endpoint is no longer reachable."
