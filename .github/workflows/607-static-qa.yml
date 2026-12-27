@@ -396,6 +396,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Validate synthetic PHP fixture syntax
+        run: find tests/e2e/fixtures -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l
       - name: Install native dependencies
         run: |
           composer install --no-dev --prefer-dist --no-interaction --no-progress
@@ -446,4 +448,11 @@ jobs:
           retention-days: 7
       - name: Destroy disposable native environment
         if: always()
-        run: npm run wp-env -- destroy --config=.wp-env.e2e.json
+        run: |
+          set -euo pipefail
+          npm run wp-env -- destroy --config=.wp-env.e2e.json --force
+          if curl --silent --max-time 5 --output /dev/null http://localhost:9430/wp-login.php; then
+            echo "Disposable test HTTP endpoint still reachable after destroy" >&2
+            exit 1
+          fi
+          echo "Disposable test HTTP endpoint is no longer reachable."
