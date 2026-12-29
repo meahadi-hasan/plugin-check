@@ -1,0 +1,218 @@
+name: Independent menu and Unicode regression QA (fork only)
+'on':
+  push:
+    branches:
+      - qa/independent-review-20261229
+    paths:
+      - .github/workflows/independent-review-20261229.yml
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: PR ${{ matrix.pr }} ${{ matrix.variant }} native PHPUnit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: '1618'
+            variant: base
+            sha: 858834a216cf7a26d0775b949f4843f72a88f816
+            base_sha: 858834a216cf7a26d0775b949f4843f72a88f816
+          - pr: '1618'
+            variant: head
+            sha: eb91e6fcdc1763167ee6989fb45836dd012f4ced
+            base_sha: 858834a216cf7a26d0775b949f4843f72a88f816
+          - pr: '1599'
+            variant: base
+            sha: 402297e5a9919e0de77392067d499f5d5e8e28f0
+            base_sha: 402297e5a9919e0de77392067d499f5d5e8e28f0
+          - pr: '1599'
+            variant: head
+            sha: f0943617d45cc2544434a30de3ac909171e9c75a
+            base_sha: 402297e5a9919e0de77392067d499f5d5e8e28f0
+    env:
+      WP_ENV_PHP_VERSION: '8.3'
+      WP_ENV_CORE: https://wordpress.org/wordpress-latest.zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: WordPress/plugin-check
+          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact reviewed revision and allowlisted delta
+        id: integrity
+        env:
+          EXPECTED: ${{ matrix.sha }}
+          BASE: ${{ matrix.base_sha }}
+          PR: ${{ matrix.pr }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --check "$BASE" HEAD
+          git diff --name-only "$BASE" HEAD | sort > "$RUNNER_TEMP/delta"
+          if [ "$VARIANT" = base ]; then
+            test ! -s "$RUNNER_TEMP/delta"
+          elif [ "$PR" = 1618 ]; then
+            printf '%s\n' 'includes/Checker/Checks/Plugin_Repo/External_Admin_Menu_Links_Check.php' 'tests/phpunit/testdata/plugins/test-plugin-external-admin-menu-links-with-complex-arguments/load.php' 'tests/phpunit/tests/Checker/Checks/External_Admin_Menu_Links_Check_Tests.php' | sort | diff - "$RUNNER_TEMP/delta"
+            test "$(git rev-parse HEAD:includes/Checker/Checks/Plugin_Repo/External_Admin_Menu_Links_Check.php)" = 6c217bfb63e561e050839e076bf643381e77f653
+            test "$(git rev-parse HEAD:tests/phpunit/testdata/plugins/test-plugin-external-admin-menu-links-with-complex-arguments/load.php)" = d5070c75e69e2cd18c6b1cfa5b20a7a4cdd3a1ac
+            test "$(git rev-parse HEAD:tests/phpunit/tests/Checker/Checks/External_Admin_Menu_Links_Check_Tests.php)" = a39896b5e502b41a6baa359b0ac17afb9ab066c2
+          else
+            printf '%s\n' 'includes/Checker/Checks/Plugin_Repo/Plugin_Readme_Check.php' 'tests/phpunit/testdata/plugins/test-plugin-plugin-readme-errors-upgrade-notice/readme.txt' | sort | diff - "$RUNNER_TEMP/delta"
+            test "$(git rev-parse HEAD:includes/Checker/Checks/Plugin_Repo/Plugin_Readme_Check.php)" = 1e12b242148caa7997f20f5768a7ba380f6c69a0
+            test "$(git rev-parse HEAD:tests/phpunit/testdata/plugins/test-plugin-plugin-readme-errors-upgrade-notice/readme.txt)" = c4cd6f29a146fed49d94ec780f5d64cc7748d2f7
+          fi
+          git diff --stat "$BASE" HEAD
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: npm ci
+      - name: Start disposable WordPress
+        id: start
+        run: npm run wp-env:start:tests
+      - name: Runtime versions
+        run: |
+          node --version
+          npm --version
+          npx wp-env --config=.wp-env.tests.json run cli php -v
+          npx wp-env --config=.wp-env.tests.json run cli wp core version
+      - name: Existing targeted repository tests
+        env:
+          PR: ${{ matrix.pr }}
+        run: |
+          if [ "$PR" = 1618 ]; then
+            npm run test-php -- --filter External_Admin_Menu_Links_Check_Tests
+          else
+            npm run test-php -- --filter Plugin_Readme_Check_Tests
+          fi
+      - name: Independent Menu semantic regression (all mismatches retained)
+        if: matrix.pr == '1618' && steps.integrity.outcome == 'success' && steps.start.outcome == 'success' && (success() || failure())
+        run: |
+          cat > tests/phpunit/tests/IndependentMenuRegressionTests.php <<'QA_PHP'
+          <?php
+          use WordPress\Plugin_Check\Checker\Check_Context;
+          use WordPress\Plugin_Check\Checker\Check_Result;
+          use WordPress\Plugin_Check\Checker\Checks\Plugin_Repo\External_Admin_Menu_Links_Check;
+          
+          class IndependentMenuRegressionTests extends WP_UnitTestCase {
+              public function test_synthetic_menu_cases() {
+                  $cases = array(
+                      'plain_external' => array( true, "add_menu_page('Title', 'Menu', 'manage_options', 'https://example.invalid/help');" ),
+                      'translated_external' => array( true, "add_menu_page(__('Title', 'qa'), __('Menu', 'qa'), 'manage_options', 'https://example.invalid/help');" ),
+                      'bangla_translated' => array( true, "add_menu_page(__('সহায়তা, নথি', 'qa'), __('সহায়তা', 'qa'), 'manage_options', '//example.invalid/help');" ),
+                      'punctuation' => array( true, <<<'FIXTURE'
+          add_menu_page('Help, Docs (and more)', 'What\'s new, [next]', 'manage_options', 'https://example.invalid/help');
+          FIXTURE
+                      ),
+                      'nested' => array( true, "add_menu_page(sprintf(__('%s, %s', 'qa'), 'Help', 'Docs'), implode(' ', ['Help','Docs']), apply_filters('qa_cap', 'manage_options'), 'https://example.invalid/help');" ),
+                      'comment_earlier' => array( true, "add_menu_page('Help', /* comment, [test] */ 'Docs', 'manage_options', 'https://example.invalid/help');" ),
+                      'comment_before_slug' => array( true, "add_menu_page('Help', 'Docs', 'manage_options', /* comment, */ 'https://example.invalid/help');" ),
+                      'plain_internal' => array( false, "add_menu_page('Help', 'Docs', 'manage_options', 'qa-docs');" ),
+                      'translated_internal_icon' => array( false, "add_menu_page(__('Help', 'qa'), __('Docs', 'qa'), 'manage_options', 'qa-docs', 'qa_render', 'https://example.invalid/icon.svg');" ),
+                      'internal_title_url' => array( false, "add_menu_page('Help, https://example.invalid', 'Docs', 'manage_options', 'qa-docs');" ),
+                      'nested_internal_url' => array( false, "add_menu_page(sprintf('%s, %s', 'Docs', 'https://example.invalid'), __('Docs','qa'), 'manage_options', 'qa-docs');" ),
+                      'submenu_external' => array( false, "add_submenu_page('qa-parent', __('Docs','qa'), 'Docs', 'manage_options', 'https://example.invalid/help');" ),
+                      'commented_translated_example' => array( false, "/* add_menu_page(__('Help', 'qa'), __('Docs', 'qa'), 'manage_options', 'https://example.invalid/help'); */" ),
+                      'commented_plain_example' => array( false, "// add_menu_page('Help', 'Docs', 'manage_options', 'https://example.invalid/help');" ),
+                      'string_translated_example' => array( false, <<<'FIXTURE'
+          $example = "add_menu_page(__('Help', 'qa'), __('Docs', 'qa'), 'manage_options', 'https://example.invalid/help');";
+          FIXTURE
+                      ),
+                  );
+                  $failures = array();
+                  foreach ($cases as $name => $case) {
+                      list($expected, $snippet) = $case;
+                      $dir = UNIT_TESTS_PLUGIN_DIR . 'independent-menu-qa-' . str_replace('_', '-', $name);
+                      $this->assertTrue(mkdir($dir));
+                      $file = $dir . '/load.php';
+                      try {
+                          file_put_contents($file, "<?php\n/* Plugin Name: Synthetic menu QA */\n" . $snippet . "\n");
+                          $result = new Check_Result(new Check_Context($file));
+                          (new External_Admin_Menu_Links_Check())->run($result);
+                          $codes = array();
+                          foreach ($result->get_errors() as $rows) foreach ($rows as $columns) foreach ($columns as $messages) foreach ($messages as $message) $codes[] = $message['code'];
+                          $count = count(array_filter($codes, static function($code){return 'external_admin_menu_link' === $code;}));
+                          $ok = $count === ($expected ? 1 : 0);
+                          fwrite(STDOUT, 'MENU_QA ' . wp_json_encode(array('name'=>$name,'expected_count'=>$expected?1:0,'actual_count'=>$count,'pass'=>$ok)) . PHP_EOL);
+                          if (!$ok) $failures[] = $name;
+                      } finally {
+                          unlink($file);
+                          rmdir($dir);
+                      }
+                  }
+                  $this->assertSame(array(), $failures, 'Semantic mismatches (baseline may demonstrate known gaps)');
+              }
+          }
+          QA_PHP
+          npm run test-php -- --filter IndependentMenuRegressionTests
+      - name: Independent Unicode semantic regression (all mismatches retained)
+        if: matrix.pr == '1599' && steps.integrity.outcome == 'success' && steps.start.outcome == 'success' && (success() || failure())
+        run: |
+          cat > tests/phpunit/tests/IndependentUnicodeRegressionTests.php <<'QA_PHP'
+          <?php
+          use WordPress\Plugin_Check\Checker\Check_Context;
+          use WordPress\Plugin_Check\Checker\Check_Result;
+          use WordPress\Plugin_Check\Checker\Checks\Plugin_Repo\Plugin_Readme_Check;
+          use WordPress\Plugin_Check\Lib\Readme\Parser as PCPParser;
+          use WordPressdotorg\Plugin_Directory\Readme\Parser as DotorgParser;
+          
+          class IndependentUnicodeRegressionTests extends WP_UnitTestCase {
+              public function test_synthetic_unicode_boundaries() {
+                  $cases = array();
+                  $prefixes = array('ascii'=>'Update ', 'bengali'=>'বাংলা লেখা ', 'mixed'=>'Version বাংলা update ', 'apostrophes'=>"It's a user's update ", 'accented'=>'café naïve résumé ', 'combining'=>"e\u{0301} বাংলা ");
+                  foreach ($prefixes as $type=>$prefix) {
+                      foreach (array(299,300,301) as $n) {
+                          // Repeat the prefix to make the byte/codepoint difference significant.
+                          $text = str_repeat($prefix, intdiv($n-1, mb_strlen($prefix, 'UTF-8')));
+                          $text .= str_repeat('x', $n-mb_strlen($text,'UTF-8'));
+                          $cases[$type.'_'.$n] = array($text,$n);
+                      }
+                  }
+                  foreach (array(299,300,301) as $n) {
+                      $cases['entities_'.$n] = array(str_repeat('A', $n-3).'&amp;&#039;&eacute;', $n);
+                  }
+                  $failures = array();
+                  set_transient('wp_plugin_check_latest_version_info', array('current'=>'7.2'));
+                  foreach ($cases as $name=>$case) {
+                      list($notice,$expectedLength) = $case;
+                      $dir = UNIT_TESTS_PLUGIN_DIR . 'independent-unicode-qa-' . str_replace('_','-',$name);
+                      $this->assertTrue(mkdir($dir));
+                      $file = $dir.'/load.php'; $readme = $dir.'/readme.txt';
+                      try {
+                          file_put_contents($file, "<?php\n/*\nPlugin Name: Synthetic Unicode QA\nVersion: 1.0.0\nRequires at least: 6.0\nRequires PHP: 7.4\nLicense: GPL-2.0-or-later\n*/\n");
+                          file_put_contents($readme, "=== Synthetic Unicode QA ===\nContributors: wordpress\nTags: testing\nRequires at least: 6.0\nTested up to: 7.2\nStable tag: 1.0.0\nLicense: GPL-2.0-or-later\n\nA synthetic test.\n\n== Description ==\nTest fixture.\n\n== Upgrade Notice ==\n= 1.0.0 =\n".$notice."\n");
+                          $parser = class_exists(DotorgParser::class) ? new DotorgParser($readme) : new PCPParser($readme);
+                          $parsed = $parser->upgrade_notice['1.0.0'];
+                          $decoded = html_entity_decode($parsed, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401, 'UTF-8');
+                          $actualLength = mb_strlen($decoded, 'UTF-8');
+                          $result = new Check_Result(new Check_Context($file));
+                          (new Plugin_Readme_Check())->run($result);
+                          $count=0;
+                          foreach($result->get_warnings() as $rows) foreach($rows as $columns) foreach($columns as $messages) foreach($messages as $message) if('upgrade_notice_limit'===$message['code']) ++$count;
+                          $expected = $expectedLength > 300 ? 1 : 0;
+                          $ok = $actualLength === $expectedLength && $count === $expected;
+                          fwrite(STDOUT,'UNICODE_QA '.wp_json_encode(array('name'=>$name,'parser'=>get_class($parser),'raw_bytes'=>strlen($notice),'parsed_bytes'=>strlen($parsed),'decoded_bytes'=>strlen($decoded),'decoded_codepoints'=>$actualLength,'expected_codepoints'=>$expectedLength,'graphemes'=>function_exists('grapheme_strlen')?grapheme_strlen($decoded):null,'expected_count'=>$expected,'actual_count'=>$count,'pass'=>$ok)).PHP_EOL);
+                          if(!$ok) $failures[]=$name;
+                      } finally {
+                          unlink($file); unlink($readme); rmdir($dir);
+                      }
+                  }
+                  $this->assertSame(array(),$failures,'Boundary mismatches (baseline may demonstrate known gaps)');
+              }
+          }
+          QA_PHP
+          npm run test-php -- --filter IndependentUnicodeRegressionTests
+      - name: Stop disposable environment
+        if: always() && steps.integrity.outcome == 'success' && steps.start.outcome != 'skipped'
+        run: npm run wp-env:stop:tests
