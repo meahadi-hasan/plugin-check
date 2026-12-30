@@ -1,0 +1,239 @@
+name: PR 1618 tokenizer follow-up regression (fork only)
+'on':
+  push:
+    branches:
+      - qa/1618-tokenizer-followup-v3
+    paths:
+      - .github/workflows/1618-tokenizer-followup-v3.yml
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: PR 1618 ${{ matrix.variant }} native PHPUnit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: latest-base
+            sha: 84f497c6411967a2a56a7a8926c8455d97f8a2d4
+          - variant: latest-head
+            sha: a22e543e50170e816ff97c91c5d0ecf62250aa67
+    env:
+      WP_ENV_PHP_VERSION: '8.3'
+      WP_ENV_CORE: https://wordpress.org/wordpress-latest.zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: WordPress/plugin-check
+          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact revision, merge base, and reviewed delta
+        id: integrity
+        env:
+          EXPECTED: ${{ matrix.sha }}
+          BASE: 84f497c6411967a2a56a7a8926c8455d97f8a2d4
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          echo "QA_COMMIT $(git rev-parse HEAD)"
+          echo "QA_MERGE_BASE $(git merge-base "$BASE" HEAD)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git merge-base "$BASE" HEAD)" = "$BASE"
+          git diff --check "$BASE" HEAD
+          git diff --name-only "$BASE" HEAD | sort > "$RUNNER_TEMP/delta"
+          if [ "$VARIANT" = latest-base ]; then
+            test ! -s "$RUNNER_TEMP/delta"
+          else
+            printf '%s\n' 'includes/Checker/Checks/Plugin_Repo/External_Admin_Menu_Links_Check.php' 'tests/phpunit/testdata/plugins/test-plugin-external-admin-menu-links-with-complex-arguments/load.php' 'tests/phpunit/testdata/plugins/test-plugin-external-admin-menu-links-with-non-executable-calls/load.php' 'tests/phpunit/tests/Checker/Checks/External_Admin_Menu_Links_Check_Tests.php' | sort | diff - "$RUNNER_TEMP/delta"
+            test "$(git rev-parse HEAD:includes/Checker/Checks/Plugin_Repo/External_Admin_Menu_Links_Check.php)" = e1f5f3790a8f4a1b402426b492fa3fc58c40be9f
+            test "$(git rev-parse HEAD:tests/phpunit/testdata/plugins/test-plugin-external-admin-menu-links-with-complex-arguments/load.php)" = 61048d5771d01702efc6959935402c092765e5e7
+            test "$(git rev-parse HEAD:tests/phpunit/testdata/plugins/test-plugin-external-admin-menu-links-with-non-executable-calls/load.php)" = 4b771dd624dd6078387f4760c46920b0a2e87f2c
+            test "$(git rev-parse HEAD:tests/phpunit/tests/Checker/Checks/External_Admin_Menu_Links_Check_Tests.php)" = ebf4ddff2bfd9026be9cd26e9e11620a4ed0af52
+          fi
+          git diff --stat "$BASE" HEAD
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: npm ci
+      - name: Start disposable WordPress
+        id: start
+        run: npm run wp-env:start:tests
+      - name: Runtime versions
+        run: |
+          node --version
+          npm --version
+          npx wp-env --config=.wp-env.tests.json run cli php -v
+          npx wp-env --config=.wp-env.tests.json run cli wp core version
+      - name: Existing targeted repository tests (including new author tests on HEAD)
+        run: npm run test-php -- --filter External_Admin_Menu_Links_Check_Tests
+      - name: Original 15 independent scenarios (unchanged)
+        if: steps.integrity.outcome == 'success' && steps.start.outcome == 'success' && (success() || failure())
+        run: |
+          cat > tests/phpunit/tests/IndependentMenuRegressionTests.php <<'QA_PHP'
+          <?php
+          use WordPress\Plugin_Check\Checker\Check_Context;
+          use WordPress\Plugin_Check\Checker\Check_Result;
+          use WordPress\Plugin_Check\Checker\Checks\Plugin_Repo\External_Admin_Menu_Links_Check;
+          
+          class IndependentMenuRegressionTests extends WP_UnitTestCase {
+              public function test_synthetic_menu_cases() {
+                  $cases = array(
+                      'plain_external' => array( true, "add_menu_page('Title', 'Menu', 'manage_options', 'https://example.invalid/help');" ),
+                      'translated_external' => array( true, "add_menu_page(__('Title', 'qa'), __('Menu', 'qa'), 'manage_options', 'https://example.invalid/help');" ),
+                      'bangla_translated' => array( true, "add_menu_page(__('সহায়তা, নথি', 'qa'), __('সহায়তা', 'qa'), 'manage_options', '//example.invalid/help');" ),
+                      'punctuation' => array( true, <<<'FIXTURE'
+          add_menu_page('Help, Docs (and more)', 'What\'s new, [next]', 'manage_options', 'https://example.invalid/help');
+          FIXTURE
+                      ),
+                      'nested' => array( true, "add_menu_page(sprintf(__('%s, %s', 'qa'), 'Help', 'Docs'), implode(' ', ['Help','Docs']), apply_filters('qa_cap', 'manage_options'), 'https://example.invalid/help');" ),
+                      'comment_earlier' => array( true, "add_menu_page('Help', /* comment, [test] */ 'Docs', 'manage_options', 'https://example.invalid/help');" ),
+                      'comment_before_slug' => array( true, "add_menu_page('Help', 'Docs', 'manage_options', /* comment, */ 'https://example.invalid/help');" ),
+                      'plain_internal' => array( false, "add_menu_page('Help', 'Docs', 'manage_options', 'qa-docs');" ),
+                      'translated_internal_icon' => array( false, "add_menu_page(__('Help', 'qa'), __('Docs', 'qa'), 'manage_options', 'qa-docs', 'qa_render', 'https://example.invalid/icon.svg');" ),
+                      'internal_title_url' => array( false, "add_menu_page('Help, https://example.invalid', 'Docs', 'manage_options', 'qa-docs');" ),
+                      'nested_internal_url' => array( false, "add_menu_page(sprintf('%s, %s', 'Docs', 'https://example.invalid'), __('Docs','qa'), 'manage_options', 'qa-docs');" ),
+                      'submenu_external' => array( false, "add_submenu_page('qa-parent', __('Docs','qa'), 'Docs', 'manage_options', 'https://example.invalid/help');" ),
+                      'commented_translated_example' => array( false, "/* add_menu_page(__('Help', 'qa'), __('Docs', 'qa'), 'manage_options', 'https://example.invalid/help'); */" ),
+                      'commented_plain_example' => array( false, "// add_menu_page('Help', 'Docs', 'manage_options', 'https://example.invalid/help');" ),
+                      'string_translated_example' => array( false, <<<'FIXTURE'
+          $example = "add_menu_page(__('Help', 'qa'), __('Docs', 'qa'), 'manage_options', 'https://example.invalid/help');";
+          FIXTURE
+                      ),
+                  );
+                  $failures = array();
+                  foreach ($cases as $name => $case) {
+                      list($expected, $snippet) = $case;
+                      $dir = UNIT_TESTS_PLUGIN_DIR . 'independent-menu-qa-' . str_replace('_', '-', $name);
+                      $this->assertTrue(mkdir($dir));
+                      $file = $dir . '/load.php';
+                      try {
+                          file_put_contents($file, "<?php\n/* Plugin Name: Synthetic menu QA */\n" . $snippet . "\n");
+                          $result = new Check_Result(new Check_Context($file));
+                          (new External_Admin_Menu_Links_Check())->run($result);
+                          $codes = array();
+                          foreach ($result->get_errors() as $rows) foreach ($rows as $columns) foreach ($columns as $messages) foreach ($messages as $message) $codes[] = $message['code'];
+                          $count = count(array_filter($codes, static function($code){return 'external_admin_menu_link' === $code;}));
+                          $ok = $count === ($expected ? 1 : 0);
+                          fwrite(STDOUT, 'MENU_QA ' . wp_json_encode(array('name'=>$name,'expected_count'=>$expected?1:0,'actual_count'=>$count,'pass'=>$ok)) . PHP_EOL);
+                          if (!$ok) $failures[] = $name;
+                      } finally {
+                          unlink($file);
+                          rmdir($dir);
+                      }
+                  }
+                  $this->assertSame(array(), $failures, 'Semantic mismatches (baseline may demonstrate known gaps)');
+              }
+          }
+          QA_PHP
+          echo "fcdcb7be2cccd7dfeb513b43d153a9b74d7884950b22f33a874412fc1c1c677c  tests/phpunit/tests/IndependentMenuRegressionTests.php" | sha256sum -c -
+          npm run test-php -- --filter IndependentMenuRegressionTests
+      - name: Additional tokenizer scenarios (separate suite)
+        if: steps.integrity.outcome == 'success' && steps.start.outcome == 'success' && (success() || failure())
+        run: |
+          cat > tests/phpunit/tests/IndependentTokenizerAdditionalTests.php <<'QA_PHP'
+          <?php
+          use WordPress\Plugin_Check\Checker\Check_Context;
+          use WordPress\Plugin_Check\Checker\Check_Result;
+          use WordPress\Plugin_Check\Checker\Checks\Plugin_Repo\External_Admin_Menu_Links_Check;
+          
+          class IndependentTokenizerAdditionalTests extends WP_UnitTestCase {
+              public function test_additional_tokenizer_cases() {
+                  $cases = array(
+                      'multiline_translated' => array( true, <<<'FIXTURE'
+          add_menu_page(
+              __('Help, Documentation', 'qa'),
+              __('Docs', 'qa'),
+              'manage_options',
+              'https://example.invalid/help'
+          );
+          FIXTURE
+                      ),
+                      'global_fully_qualified' => array( true, "\\add_menu_page('Help', 'Docs', 'manage_options', 'https://example.invalid/help');" ),
+                      'uppercase_function' => array( true, "ADD_MENU_PAGE('Help', 'Docs', 'manage_options', 'http://example.invalid/help');" ),
+                      'double_quote_escaped_title' => array( true, <<<'FIXTURE'
+          add_menu_page("Help, \"Docs\", [x]", "Menu", 'manage_options', "https://example.invalid/help");
+          FIXTURE
+                      ),
+                      'interpolated_nested_title' => array( true, <<<'FIXTURE'
+          $labels = ['name' => 'Docs'];
+          add_menu_page("Help, {$labels['name']}", __('Docs', 'qa'), 'manage_options', 'https://example.invalid/help');
+          FIXTURE
+                      ),
+                      'deep_nested_array_internal' => array( false, <<<'FIXTURE'
+          add_menu_page(sprintf('%s, %s', 'বাংলা', json_encode(['url' => 'https://example.invalid/help', 'values' => [1, 2]])), __('নথি', 'qa'), 'manage_options', 'qa-docs');
+          FIXTURE
+                      ),
+                      'line_comment_before_slug' => array( true, <<<'FIXTURE'
+          add_menu_page('Help', 'Docs', 'manage_options',
+          // comment, ignored
+          '//example.invalid/help');
+          FIXTURE
+                      ),
+                      'nowdoc_example' => array( false, <<<'FIXTURE'
+          $example = <<<'EXAMPLE'
+          add_menu_page(__('Help', 'qa'), __('Docs', 'qa'), 'manage_options', 'https://example.invalid/help');
+          EXAMPLE;
+          FIXTURE
+                      ),
+                      'heredoc_example' => array( false, <<<'FIXTURE'
+          $example = <<<EXAMPLE
+          add_menu_page('Help', 'Docs', 'manage_options', 'https://example.invalid/help');
+          EXAMPLE;
+          FIXTURE
+                      ),
+                      'inline_html_example' => array( false, <<<'FIXTURE'
+          ?>
+          <pre>add_menu_page('Help', 'Docs', 'manage_options', 'https://example.invalid/help');</pre>
+          <?php
+          FIXTURE
+                      ),
+                      'unrelated_object_method' => array( false, <<<'FIXTURE'
+          class QA_Menu_Formatter { public function add_menu_page($a, $b, $c, $d) { return $d; } }
+          (new QA_Menu_Formatter())->add_menu_page('Help', 'Docs', 'manage_options', 'https://example.invalid/help');
+          FIXTURE
+                      ),
+                      'unrelated_static_method' => array( false, <<<'FIXTURE'
+          class QA_Static_Formatter { public static function add_menu_page($a, $b, $c, $d) { return $d; } }
+          QA_Static_Formatter::add_menu_page('Help', 'Docs', 'manage_options', 'https://example.invalid/help');
+          FIXTURE
+                      ),
+                  );
+                  $failures = array();
+                  foreach ($cases as $name => $case) {
+                      list($expected, $snippet) = $case;
+                      $dir = UNIT_TESTS_PLUGIN_DIR . 'independent-tokenizer-qa-' . str_replace('_', '-', $name);
+                      $this->assertTrue(mkdir($dir));
+                      $file = $dir . '/load.php';
+                      try {
+                          file_put_contents($file, "<?php\n/* Plugin Name: Synthetic menu QA */\n" . $snippet . "\n");
+                          $result = new Check_Result(new Check_Context($file));
+                          (new External_Admin_Menu_Links_Check())->run($result);
+                          $codes = array();
+                          foreach ($result->get_errors() as $rows) foreach ($rows as $columns) foreach ($columns as $messages) foreach ($messages as $message) $codes[] = $message['code'];
+                          $count = count(array_filter($codes, static function($code){return 'external_admin_menu_link' === $code;}));
+                          $ok = $count === ($expected ? 1 : 0);
+                          fwrite(STDOUT, 'TOKENIZER_QA ' . wp_json_encode(array('name'=>$name,'expected_count'=>$expected?1:0,'actual_count'=>$count,'pass'=>$ok)) . PHP_EOL);
+                          if (!$ok) $failures[] = $name;
+                      } finally {
+                          unlink($file);
+                          rmdir($dir);
+                      }
+                  }
+                  $this->assertSame(array(), $failures, 'Semantic mismatches (baseline may demonstrate known gaps)');
+              }
+          }
+          QA_PHP
+          echo "3f23698742c30daf6727d8a16bb2e0edbeba28d08bf20d9e70982528efe87b92  tests/phpunit/tests/IndependentTokenizerAdditionalTests.php" | sha256sum -c -
+          npm run test-php -- --filter IndependentTokenizerAdditionalTests
+      - name: Stop disposable environment
+        if: always() && steps.integrity.outcome == 'success' && steps.start.outcome != 'skipped'
+        run: npm run wp-env:stop:tests
