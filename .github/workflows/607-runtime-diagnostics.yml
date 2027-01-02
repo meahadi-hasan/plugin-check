@@ -1,0 +1,138 @@
+# Fork-only, read-only diagnostics. AI-assisted; no production changes.
+name: Issue 607 runtime diagnostics (fork only)
+on:
+  push:
+    branches: [qa/runtime-diagnostics-20270102]
+    paths: [.github/workflows/607-runtime-diagnostics.yml]
+permissions:
+  contents: read
+jobs:
+  runtime:
+    if: github.repository == 'meahadi-hasan/plugin-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: plugin-check
+    env:
+      PCP_SOURCE_SHA: 185136d8e2d4a0f9897d6cfdf3cc11775d247219
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: WordPress/plugin-check
+          ref: 185136d8e2d4a0f9897d6cfdf3cc11775d247219
+          path: plugin-check
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: plugin-check/.nvmrc
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer
+      - name: Verify exact source and materialize synthetic fixtures
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PCP_SOURCE_SHA"
+          echo "Test source: $(git rev-parse HEAD)"
+          git diff --exit-code HEAD
+          mkdir -p .qa-runtime/pcp-qa-runtime
+          # Bundle is generated from the preserved readable scripts; verify before extraction.
+          printf '%s' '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' | base64 -d > "$RUNNER_TEMP/pcp-qa.tgz"
+          echo 'b3473ca9f5095eee96761dfe729e3fa687cbc2758319f25aee44f8acd46851cd  '"$RUNNER_TEMP/pcp-qa.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/pcp-qa.tgz" -C .qa-runtime
+          mv .qa-runtime/fixture.php .qa-runtime/pcp-qa-runtime/fixture.php
+          printf '%s\n' '/* inert synthetic script */' > .qa-runtime/pcp-qa-runtime/fixture.js
+          touch .qa-runtime/observer.jsonl
+          chmod 666 .qa-runtime/observer.jsonl
+          node --check .qa-runtime/diagnostic.cjs
+          for f in .qa-runtime/*.php .qa-runtime/pcp-qa-runtime/*.php; do php -l "$f"; done
+          cat > .wp-env.runtime-qa.json <<'CONFIG'
+          {"core":null,"plugins":[".","./.qa-runtime/pcp-qa-runtime","./tests/behat/testdata/pcp-addon"],"phpVersion":"8.3","port":9430,"testsPort":9431}
+          CONFIG
+          git diff --exit-code HEAD
+      - name: Install pinned project dependencies
+        run: |
+          composer install --no-dev --prefer-dist --no-interaction --no-progress
+          npm ci
+          npm ci --prefix .qa-runtime
+          npm exec --prefix .qa-runtime -- playwright install --with-deps chromium
+      - name: Start isolated native WordPress and verify install
+        run: |
+          set -euo pipefail
+          # Do not print startup logs that might include default test login information.
+          if ! npm run wp-env -- start --config=.wp-env.runtime-qa.json > "$RUNNER_TEMP/wp-start.log" 2>&1; then
+            echo "wp-env startup failed; raw logs withheld to avoid credentials."
+            exit 1
+          fi
+          npm run wp-env -- --config=.wp-env.runtime-qa.json run cli wp plugin activate plugin-check pcp-qa-runtime pcp-addon
+          for slug in plugin-check pcp-qa-runtime pcp-addon; do
+            npm run wp-env -- --config=.wp-env.runtime-qa.json run cli wp plugin is-active "$slug"
+          done
+          npm run wp-env -- --config=.wp-env.runtime-qa.json run cli wp option update home http://localhost:9430
+          npm run wp-env -- --config=.wp-env.runtime-qa.json run cli wp option update siteurl http://localhost:9430
+          npm run wp-env -- --config=.wp-env.runtime-qa.json run cli bash -c 'mkdir -p /var/www/html/wp-content/mu-plugins && cp /var/www/html/wp-content/plugins/plugin-check/.qa-runtime/observer.php /var/www/html/wp-content/mu-plugins/pcp-qa-observer.php'
+          # Random login for this disposable instance, never printed or uploaded.
+          umask 022
+          openssl rand -hex 24 > .qa-runtime/login-secret
+          npm run wp-env -- --config=.wp-env.runtime-qa.json run cli wp eval-file /var/www/html/wp-content/plugins/plugin-check/.qa-runtime/reset-login.php
+          {
+            echo "Source: $(git rev-parse HEAD)"
+            node --version
+            npm --version
+            npm run wp-env -- --config=.wp-env.runtime-qa.json run cli wp core version
+            npm run wp-env -- --config=.wp-env.runtime-qa.json run cli php -r 'echo PHP_VERSION, PHP_EOL;'
+            npm run wp-env -- --config=.wp-env.runtime-qa.json run cli wp db query 'SELECT VERSION() AS database_version'
+          } > .qa-runtime/environment.txt 2>&1
+          cat .qa-runtime/environment.txt
+          curl --fail --max-time 30 --output /dev/null http://localhost:9430/wp-login.php
+      - name: Run genuine browser and AJAX assertions
+        run: node .qa-runtime/diagnostic.cjs
+      - name: Report sanitized request observations
+        if: always()
+        run: |
+          if [ -f .qa-runtime/observer.jsonl ]; then
+            python - <<'PYQA'
+          import json
+          from pathlib import Path
+          rows=[json.loads(l) for l in Path('.qa-runtime/observer.jsonl').read_text().splitlines()]
+          print('Observer records:', len(rows))
+          for r in rows:
+              if r['phase'] in ['auth_cookie_bad_username','auth_cookie_valid','shutdown']:
+                  print(json.dumps(r,separators=(',',':')))
+          PYQA
+          fi
+      - name: Tear down native environment and delete login scratch
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f .qa-runtime/login-secret
+          mkdir -p .qa-runtime
+          if [ -f .wp-env.runtime-qa.json ] && [ -x node_modules/.bin/wp-env ]; then
+            if npm run wp-env -- stop --config=.wp-env.runtime-qa.json > "$RUNNER_TEMP/wp-stop.log" 2>&1; then
+              if curl --silent --max-time 5 --output /dev/null http://localhost:9430/wp-login.php; then
+                echo "STOP_NOT_VERIFIED_ENDPOINT_STILL_REACHABLE" | tee .qa-runtime/teardown.txt
+                exit 1
+              fi
+              echo "STOP_OK_ENDPOINT_UNREACHABLE" | tee .qa-runtime/teardown.txt
+            else
+              echo "STOP_FAILED_RAW_LOG_WITHHELD" | tee .qa-runtime/teardown.txt
+              exit 1
+            fi
+          else
+            echo "ENVIRONMENT_NOT_STARTED_OR_DEPENDENCIES_UNAVAILABLE" | tee .qa-runtime/teardown.txt
+          fi
+      - name: Preserve only sanitized outputs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: runtime-diagnostic-sanitized
+          path: |
+            plugin-check/.qa-runtime/results.json
+            plugin-check/.qa-runtime/observer.jsonl
+            plugin-check/.qa-runtime/environment.txt
+            plugin-check/.qa-runtime/teardown.txt
+          if-no-files-found: warn
+          retention-days: 7
+
